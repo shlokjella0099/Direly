@@ -88,6 +88,11 @@ def test_findings_endpoint():
             assert "[REDACTED" in input_p["customer_email"]
 
 def test_run_ingestion_and_duplicate_event_handling():
+    db = get_db()
+    db.runs.delete_many({"runId": "run_test_custom_101"})
+    db.events.delete_many({"eventId": "ev_custom_unique_1"})
+    db.versions.delete_many({"versionId": "version-test-custom"})
+
     payload = {
         "run": {
             "runId": "run_test_custom_101",
