@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.database import db_manager
-from app.routes import health, runs, versions, compare, findings, replay
+from app.routes import health, runs, versions, compare, findings, replay, demo
 
 # Configure logging
 logging.basicConfig(
@@ -47,6 +47,7 @@ app.include_router(versions.router, prefix="/api", tags=["Versions"])
 app.include_router(compare.router, prefix="/api", tags=["Regression Comparison"])
 app.include_router(findings.router, prefix="/api", tags=["Diagnostic Findings"])
 app.include_router(replay.router, prefix="/api", tags=["Replay & Fix Verification"])
+app.include_router(demo.router, prefix="/api", tags=["Demo"])
 
 if __name__ == "__main__":
     import uvicorn
