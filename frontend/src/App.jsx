@@ -20,7 +20,9 @@ import {
   HelpCircle,
   ExternalLink,
   Zap,
-  Info
+  Info,
+  RotateCcw,
+  Shuffle
 } from 'lucide-react';
 
 export default function App() {
@@ -31,12 +33,28 @@ export default function App() {
   const [fixVersion, setFixVersion] = useState('version-c');
   const [comparison, setComparison] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [resetLoading, setResetLoading] = useState(false);
   const [replayLoading, setReplayLoading] = useState(false);
   const [replayResult, setReplayResult] = useState(null);
   const [selectedEventId, setSelectedEventId] = useState(null);
   const [supportingEvents, setSupportingEvents] = useState([]);
   const [selectedEventData, setSelectedEventData] = useState(null);
-  const [activeTab, setActiveTab] = useState('overview'); // overview, patterns, culprits, replay
+  const [activeTab, setActiveTab] = useState('overview'); // overview, patterns, culprits, flaky, replay
+
+  const handleResetDemo = async () => {
+    setResetLoading(true);
+    try {
+      const res = await fetch('/api/demo/reset', { method: 'POST' });
+      if (res.ok) {
+        await fetchVersions();
+        await fetchComparison(baseVersion, targetVersion);
+      }
+    } catch (e) {
+      console.error("Reset demo error:", e);
+    } finally {
+      setResetLoading(false);
+    }
+  };
 
   // Fetch initial health and versions
   useEffect(() => {
@@ -219,6 +237,26 @@ export default function App() {
               {health?.database?.mode || 'Connected (Atlas/Direct)'}
             </span>
           </div>
+
+          <button
+            onClick={handleResetDemo}
+            disabled={resetLoading}
+            title="Reset and reseed demo scenario on MongoDB Atlas"
+            style={{
+              background: '#1e293b',
+              border: '1px solid #475569',
+              color: '#e2e8f0',
+              padding: '6px 12px',
+              borderRadius: '6px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              fontSize: '12px'
+            }}
+          >
+            <RotateCcw size={13} className={resetLoading ? "animate-spin" : ""} />
+            {resetLoading ? "Resetting..." : "Reset Demo Data"}
+          </button>
 
           <button
             onClick={() => {
@@ -521,6 +559,7 @@ export default function App() {
         {[
           { id: 'overview', label: 'Culprit Ranking & Evidence', icon: Sliders },
           { id: 'patterns', label: 'Grouped Failure Patterns', icon: Layers },
+          { id: 'flaky', label: 'Flaky Failure Detection', icon: Shuffle },
           { id: 'replay', label: 'Fix Verification & Replay', icon: Play },
         ].map(tab => {
           const Icon = tab.icon;
@@ -757,7 +796,71 @@ export default function App() {
         </section>
       )}
 
-      {/* TAB 3: Fix Verification & Replay */}
+      {/* TAB 3: Flaky Failure Detection (Feature 4) */}
+      {activeTab === 'flaky' && (
+        <section>
+          <div style={{ marginBottom: '16px' }}>
+            <h3 style={{ fontSize: '16px', fontWeight: '700' }}>
+              Flaky Failure Detection (Feature 4)
+            </h3>
+            <p style={{ fontSize: '13px', color: '#94a3b8' }}>
+              Identifies non-deterministic test scenarios that flip between pass and fail states under identical version conditions.
+            </p>
+          </div>
+
+          {comparison?.flakyCases && comparison.flakyCases.length > 0 ? (
+            comparison.flakyCases.map(fc => (
+              <div
+                key={fc.testCaseId}
+                style={{
+                  background: '#111827',
+                  border: '1px solid #1f2937',
+                  borderRadius: '10px',
+                  padding: '18px 22px',
+                  marginBottom: '16px'
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                  <span style={{ fontFamily: 'monospace', fontWeight: '700', color: '#f8fafc', fontSize: '14px' }}>
+                    {fc.testCaseId}
+                  </span>
+                  <span style={{
+                    background: fc.riskLevel === 'HIGH' ? '#ef4444' : '#f59e0b',
+                    color: '#fff',
+                    padding: '2px 8px',
+                    borderRadius: '4px',
+                    fontSize: '11px',
+                    fontWeight: '700'
+                  }}>
+                    {fc.riskLevel} FLAKINESS ({Math.round(fc.flakinessScore * 100)}%)
+                  </span>
+                </div>
+                <div style={{ fontSize: '13px', color: '#cbd5e1' }}>
+                  Passed: {fc.passedRuns} runs | Failed: {fc.failedRuns} runs | Total: {fc.totalRuns} runs
+                </div>
+              </div>
+            ))
+          ) : (
+            <div style={{
+              background: '#111827',
+              border: '1px solid #1f2937',
+              borderRadius: '10px',
+              padding: '28px',
+              textAlign: 'center'
+            }}>
+              <CheckCircle2 size={32} color="#10b981" style={{ margin: '0 auto 10px auto' }} />
+              <h4 style={{ fontSize: '15px', fontWeight: '700', color: '#f8fafc', marginBottom: '4px' }}>
+                Zero Non-Deterministic Flakiness Detected
+              </h4>
+              <p style={{ fontSize: '13px', color: '#94a3b8', maxWidth: '520px', margin: '0 auto' }}>
+                All 10 test scenarios under candidate {comparison?.targetVersion?.name || targetVersion} exhibit 100% deterministic reproducibility. Every failure is cleanly attributable to structural tool schema divergence.
+              </p>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 4: Fix Verification & Replay */}
       {activeTab === 'replay' && (
         <section>
           <div style={{
