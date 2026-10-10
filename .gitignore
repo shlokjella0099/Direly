@@ -1,7 +1,24 @@
+# Environment variables
 .env
+.env.local
+
+# Python
 venv/
 .venv/
+backend/venv/
+backend/data/
 __pycache__/
-*.pyc
-node_modules/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
 .pytest_cache/
+
+# Node
+node_modules/
+frontend/node_modules/
+frontend/dist/
+.DS_Store
