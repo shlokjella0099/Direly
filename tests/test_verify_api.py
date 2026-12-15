@@ -100,10 +100,22 @@ def test_verify_accepts_legacy_version_aliases(api_db):
 
 def test_back_to_back_evaluations_do_not_interleave_in_history(api_db):
     first = client.post("/api/evaluate-and-save", json={"versionId": "C"}).json()
+    latest = max(r["startedAt"] for r in api_db.runs.find({"evaluationId": first["evaluationId"]}))
+    latest = latest.replace(tzinfo=timezone.utc) if latest.tzinfo is None else latest
+    assert latest <= datetime.now(timezone.utc)
     second = client.post("/api/evaluate-and-save", json={"versionId": "C"}).json()
     newest = client.get("/api/history", params={"version_id": "C", "limit": 60}).json()["runs"]
     assert first["evaluationId"] != second["evaluationId"]
     assert {run["evaluationId"] for run in newest} == {second["evaluationId"]}
-    latest = max(r["startedAt"] for r in api_db.runs.find({"versionId": "C"}))
-    latest = latest.replace(tzinfo=timezone.utc) if latest.tzinfo is None else latest
-    assert latest <= datetime.now(timezone.utc)
+
+
+def test_saved_evaluation_events_follow_attempt_order(api_db):
+    body = client.post("/api/evaluate-and-save", json={"versionId": "C"}).json()
+    runs = sorted(
+        api_db.runs.find({"evaluationId": body["evaluationId"]}),
+        key=lambda r: (r["caseId"], r["attempt"]),
+    )
+    for earlier, later in zip(runs, runs[1:]):
+        earlier_last = max(e["ts"] for e in api_db.events.find({"runId": earlier["_id"]}))
+        later_first = min(e["ts"] for e in api_db.events.find({"runId": later["_id"]}))
+        assert earlier_last < later_first
