@@ -66,3 +66,14 @@ def test_verify_unknown_fix_version_is_rejected_without_writes(api_db):
     assert response.status_code == 404
     assert api_db["runs"].count_documents({}) == runs_before
     assert api_db["verifications"].count_documents({}) == 0
+
+
+def test_verify_accepts_legacy_version_aliases(api_db):
+    response = client.post(
+        "/api/verify",
+        json={"badVersionId": "version-b", "fixVersionId": "version-c", "baselineVersionId": "version-a"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["badVersionId"], body["fixVersionId"], body["baselineVersionId"]) == ("B", "C", "A")
+    assert body["result"] == "resolved"

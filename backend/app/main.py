@@ -1112,10 +1112,11 @@ def verify(request: VerifyRequest):
     try:
         client = get_client()
         db = get_db(client)
+        aliases = VERSION_MAP if project_id == DEMO_PROJECT_ID else {}
         requested = {
-            "badVersionId": request.badVersionId,
-            "fixVersionId": request.fixVersionId,
-            "baselineVersionId": request.baselineVersionId,
+            "badVersionId": aliases.get(request.badVersionId, request.badVersionId),
+            "fixVersionId": aliases.get(request.fixVersionId, request.fixVersionId),
+            "baselineVersionId": aliases.get(request.baselineVersionId, request.baselineVersionId),
         }
         for field, version_id in requested.items():
             if version_id is not None and _find_version(db, project_id, version_id) is None:
@@ -1128,7 +1129,7 @@ def verify(request: VerifyRequest):
         if request.execute:
             if project_id != DEMO_PROJECT_ID:
                 raise HTTPException(status_code=400, detail=f"execute=true is only supported for the {DEMO_PROJECT_ID} demo project.")
-            runner_version = _resolve_runner_target(db, project_id, request.fixVersionId)
+            runner_version = _resolve_runner_target(db, project_id, requested["fixVersionId"])
             execution = _execute_and_persist(db, project_id, runner_version)
             if execution["eventRejections"]:
                 raise HTTPException(status_code=503, detail="Verification runs were rejected by MongoDB validators.")
@@ -1136,9 +1137,9 @@ def verify(request: VerifyRequest):
         outcome = verify_fix(
             db,
             project_id,
-            bad_version_id=request.badVersionId,
-            fix_version_id=request.fixVersionId,
-            baseline_version_id=request.baselineVersionId,
+            bad_version_id=requested["badVersionId"],
+            fix_version_id=requested["fixVersionId"],
+            baseline_version_id=requested["baselineVersionId"],
             min_runs=request.minRuns,
         )
         record = {
