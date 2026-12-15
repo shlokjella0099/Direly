@@ -9,10 +9,10 @@ export default function RegressionImpact({ projectId, versions, target, isLiveAp
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!isLiveApi || !target) return undefined;
+    if (!isLiveApi) return undefined;
     let cancelled = false;
     Promise.all([
-      fetchBlastRadius(target, versions.candidate, projectId),
+      target ? fetchBlastRadius(target, versions.candidate, projectId) : Promise.resolve({ data: null, error: null }),
       fetchFlaky(versions.baseline, projectId),
     ]).then(([blastResponse, flakyResponse]) => {
       if (cancelled) return;
@@ -32,8 +32,9 @@ export default function RegressionImpact({ projectId, versions, target, isLiveAp
       <section className="rounded-lg border border-[#26334a] bg-[#0e1422] p-4" aria-label="Blast radius">
         <div className="flex items-center gap-2 text-sm font-semibold text-white">
           <Network className="h-4 w-4 text-cyan-400" />
-          Blast radius · {target}
+          Blast radius · {target || 'no failing tool identified'}
         </div>
+        {!target && <p className="mt-2 text-xs text-slate-400">The top failure pattern names no tool, so there is no blast radius to compute.</p>}
         {error && <p className="mt-2 text-xs text-amber-300">{error}</p>}
         {blast?.status === 'no_dependency_map' && <p className="mt-2 text-xs text-slate-400">{blast.reason}</p>}
         {blast?.status === 'ok' && (
