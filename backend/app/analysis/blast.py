@@ -77,6 +77,13 @@ def blast_radius(
     names = [component_or_tool] + [d["name"] for d in dependents]
     failed_by_tool = _failed_cases_calling(db, project_id, version_id, names)
     total_cases = len(db["runs"].distinct("caseId", {"projectId": project_id, "versionId": version_id}))
+    if not total_cases:
+        result.update({
+            "status": "no_runs",
+            "versionId": version_id,
+            "reason": f"Version {version_id} has no stored runs, so observed impact cannot be measured.",
+        })
+        return result
     affected: Set[str] = set().union(*failed_by_tool.values()) if failed_by_tool else set()
     result.update({
         "versionId": version_id,
@@ -90,6 +97,6 @@ def blast_radius(
         ],
         "affectedCases": sorted(affected),
         "totalCases": total_cases,
-        "impactRate": round(len(affected) / total_cases, 4) if total_cases else 0.0,
+        "impactRate": round(len(affected) / total_cases, 4),
     })
     return result
