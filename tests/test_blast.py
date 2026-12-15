@@ -32,3 +32,11 @@ def test_blast_radius_without_dependency_map(test_db):
     test_db["projects"].insert_one({"_id": "nomap", "name": "No map"})
     assert blast_radius(test_db, "nomap", "get_order")["status"] == "no_dependency_map"
     assert blast_radius(test_db, "missing", "get_order")["status"] == "project_not_found"
+
+
+def test_blast_radius_version_without_runs_reports_no_runs(test_db):
+    seed_demo(test_db, run_analysis=False)
+    report = blast_radius(test_db, "orderbot", "get_order", version_id="version-b")
+    assert report["status"] == "no_runs"
+    assert "impactRate" not in report
+    assert report["declaredDependents"]

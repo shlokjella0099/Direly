@@ -102,6 +102,8 @@ def verify_fix(
                 "fixVersion": {"versionId": target_fix, "passRate": fix_rate, "totalRuns": fix_runs},
             },
             "reason": reason,
+            "criteria": [{"name": "min_runs", "passed": False, "detail": reason}],
+            "newRegressions": [],
         }
 
     # Flakiness gate: an unstable fix version cannot prove anything either way.
@@ -126,6 +128,11 @@ def verify_fix(
                 f"fix version is too flaky to verify: {fix_flakiness:.0%} of repeated cases "
                 f"alternate between pass and fail (maximum {MAX_FIX_FLAKINESS:.0%})."
             ),
+            "criteria": [
+                {"name": "min_runs", "passed": True, "detail": f"bad {bad_runs} runs, fix {fix_runs} runs (minimum {min_runs})"},
+                {"name": "fix_stable", "passed": False, "detail": f"fix flakiness {fix_flakiness:.0%} (maximum {MAX_FIX_FLAKINESS:.0%})"},
+            ],
+            "newRegressions": [],
         }
 
     # 2. Pass Rate Check

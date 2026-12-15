@@ -32,6 +32,9 @@ def test_evaluate_and_save_persists_under_canonical_ids(api_db):
     assert body["runsInserted"] == 60
     assert api_db["runs"].count_documents({"projectId": "orderbot", "versionId": "C"}) == before + 60
     assert api_db["runs"].count_documents({"projectId": "order-support-service"}) == 0
+    newest = client.get("/api/history", params={"version_id": "C", "limit": 60}).json()["runs"]
+    assert {run["evaluationId"] for run in newest} == {body["evaluationId"]}
+    assert all(run["runId"].startswith(f"run_{body['evaluationId']}_") for run in newest)
     assert api_db["events"].count_documents({"versionId": "C", "runId": {"$regex": f"^run_{body['evaluationId']}_"}}) == body["eventsInserted"]
 
 
@@ -81,3 +84,14 @@ def test_blast_radius_endpoint(api_db):
     assert body["status"] == "ok"
     assert body["impactRate"] > 0
     assert client.get("/api/blast-radius", params={"target": "get_order", "project_id": "missing"}).status_code == 404
+
+
+def test_verify_accepts_legacy_version_aliases(api_db):
+    response = client.post(
+        "/api/verify",
+        json={"badVersionId": "version-b", "fixVersionId": "version-c", "baselineVersionId": "version-a"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["badVersionId"], body["fixVersionId"], body["baselineVersionId"]) == ("B", "C", "A")
+    assert body["result"] == "resolved"
