@@ -8,6 +8,8 @@ import FailurePatterns from './components/FailurePatterns';
 import CulpritAttribution from './components/CulpritAttribution';
 import EventProgression from './components/EventProgression';
 import FixVerification from './components/FixVerification';
+import VerificationGatekeeper from './components/VerificationGatekeeper';
+import RegressionImpact from './components/RegressionImpact';
 import BackendStatusTab from './components/BackendStatusTab';
 import TraceModal from './components/TraceModal';
 import { ArrowRight, ArrowLeft } from 'lucide-react';
@@ -1138,6 +1140,12 @@ export default function App() {
                 eventProgression={data.eventProgression}
                 selectedCaseId={isLiveApi ? data.eventProgression?.caseId || selectedCaseId : selectedCaseId}
               />
+              <RegressionImpact
+                projectId={selectedProjectId}
+                versions={LIVE_VERSIONS}
+                target={[data.failurePatterns?.[0]?.targetTool].find((tool) => tool && tool !== 'unknown')}
+                isLiveApi={isLiveApi}
+              />
               <div className="pt-4 flex items-center justify-between">
                 <button
                   onClick={() => setActiveSection('failures')}
@@ -1158,6 +1166,11 @@ export default function App() {
 
           {activeSection === 'verification' && (
             <div className="space-y-6 animate-fadeIn">
+              <VerificationGatekeeper
+                projectId={selectedProjectId}
+                versions={LIVE_VERSIONS}
+                isLiveApi={isLiveApi}
+              />
               <FixVerification
                 stored={data.fixVerification}
                 projectId={selectedProjectId}

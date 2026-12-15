@@ -7,7 +7,7 @@
 const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 
-const DEFAULT_PROJECT_ID = 'orderbot';
+export const DEFAULT_PROJECT_ID = 'orderbot';
 
 export const LIVE_VERSIONS = {
   baseline: 'A',
@@ -345,6 +345,52 @@ export async function triggerReplay(
     return { data, isLive: true, source: data.source || 'api', error: null };
   } catch (err) {
     console.error(`[DIRELY API] Replay failed: ${err.message}`);
+    return { data: null, isLive: false, source: 'unavailable', error: err.message };
+  }
+}
+
+/**
+ * Fix Verification Gatekeeper. With execute=true the backend runs the fix
+ * version, saves its runs, then gates them against the regression and baseline.
+ */
+export async function verifyFix({
+  projectId = DEFAULT_PROJECT_ID,
+  badVersionId = LIVE_VERSIONS.candidate,
+  fixVersionId = LIVE_VERSIONS.patch,
+  baselineVersionId = LIVE_VERSIONS.baseline,
+  execute = true,
+} = {}) {
+  try {
+    const data = await postJson('/api/verify', {
+      projectId,
+      badVersionId,
+      fixVersionId,
+      baselineVersionId,
+      execute,
+    });
+    return { data, isLive: true, source: data.source || 'api', error: null };
+  } catch (err) {
+    console.error(`[DIRELY API] Fix verification failed: ${err.message}`);
+    return { data: null, isLive: false, source: 'unavailable', error: err.message };
+  }
+}
+
+export async function fetchFlaky(versionId, projectId = DEFAULT_PROJECT_ID) {
+  try {
+    const params = new URLSearchParams({ project_id: projectId, version_id: versionId });
+    const data = await getJson(`/api/flaky?${params}`);
+    return { data, isLive: true, source: data.source || 'api', error: null };
+  } catch (err) {
+    return { data: null, isLive: false, source: 'unavailable', error: err.message };
+  }
+}
+
+export async function fetchBlastRadius(target, versionId, projectId = DEFAULT_PROJECT_ID) {
+  try {
+    const params = new URLSearchParams({ project_id: projectId, target, version_id: versionId });
+    const data = await getJson(`/api/blast-radius?${params}`);
+    return { data, isLive: true, source: data.source || 'api', error: null };
+  } catch (err) {
     return { data: null, isLive: false, source: 'unavailable', error: err.message };
   }
 }
