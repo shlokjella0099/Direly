@@ -1,0 +1,68 @@
+"""API tests for the unified execute -> persist -> verify pipeline against a real database."""
+
+from unittest.mock import MagicMock, patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.app.main import app
+from scripts.seed_demo import seed_demo
+
+client = TestClient(app)
+
+
+@pytest.fixture
+def api_db(test_db):
+    seed_demo(test_db)
+    with (
+        patch("backend.app.main.get_client", return_value=MagicMock()),
+        patch("backend.app.main.get_db", return_value=test_db),
+    ):
+        yield test_db
+
+
+def test_evaluate_and_save_persists_under_canonical_ids(api_db):
+    before = api_db["runs"].count_documents({"projectId": "orderbot", "versionId": "C"})
+    response = client.post("/api/evaluate-and-save", json={"projectId": "order-support-service", "versionId": "version-c"})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["persisted"] is True
+    assert (body["projectId"], body["versionId"]) == ("orderbot", "C")
+    assert body["runsInserted"] == 60
+    assert api_db["runs"].count_documents({"projectId": "orderbot", "versionId": "C"}) == before + 60
+    assert api_db["runs"].count_documents({"projectId": "order-support-service"}) == 0
+    assert api_db["events"].count_documents({"versionId": "C", "runId": {"$regex": f"^run_{body['evaluationId']}_"}}) == body["eventsInserted"]
+
+
+def test_verify_executes_fix_and_records_resolved_verdict(api_db):
+    response = client.post(
+        "/api/verify",
+        json={"badVersionId": "B", "fixVersionId": "C", "baselineVersionId": "A", "execute": True},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["result"] == "resolved"
+    assert body["executed"] is True
+    assert body["execution"]["runsInserted"] == 60
+    assert body["newRegressions"] == []
+    stored = api_db["verifications"].find_one({"_id": body["verificationId"]})
+    assert stored["result"] == "resolved"
+    assert stored["evaluationId"] == body["evaluationId"]
+
+
+def test_verify_bad_version_as_its_own_fix_remains(api_db):
+    response = client.post("/api/verify", json={"badVersionId": "B", "fixVersionId": "B", "baselineVersionId": "A"})
+    assert response.status_code == 200, response.text
+    assert response.json()["result"] == "remains"
+
+
+def test_verify_unknown_fix_version_is_rejected_without_writes(api_db):
+    runs_before = api_db["runs"].count_documents({})
+    response = client.post(
+        "/api/verify", json={"badVersionId": "B", "fixVersionId": "totally-made-up", "execute": True}
+    )
+    assert response.status_code == 404
+    assert api_db["runs"].count_documents({}) == runs_before
+    assert api_db["verifications"].count_documents({}) == 0
