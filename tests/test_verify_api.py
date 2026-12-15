@@ -92,6 +92,12 @@ def test_back_to_back_evaluations_do_not_interleave_in_history(api_db):
     newest = client.get("/api/history", params={"version_id": "C", "limit": 60}).json()["runs"]
     assert first["evaluationId"] != second["evaluationId"]
     assert {run["evaluationId"] for run in newest} == {second["evaluationId"]}
+    other = client.post("/api/evaluate-and-save", json={"versionId": "B"}).json()
+    newest_any = client.get("/api/history", params={"limit": 60}).json()["runs"]
+    assert {run["evaluationId"] for run in newest_any} == {other["evaluationId"]}
+    for doc in api_db.runs.find({"evaluationId": {"$in": [second["evaluationId"], other["evaluationId"]]}}):
+        started = doc["startedAt"].replace(tzinfo=timezone.utc)
+        assert started <= datetime.now(timezone.utc)
 
 
 def test_saved_evaluation_events_follow_attempt_order(api_db):

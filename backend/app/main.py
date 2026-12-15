@@ -768,7 +768,10 @@ def history(
         if version_id:
             query["versionId"] = version_id
         records = list(
-            db["runs"].find(query, {"_id": 0}).sort("startedAt", -1).limit(limit)
+            db["runs"]
+            .find(query, {"_id": 0})
+            .sort([("recordedAt", -1), ("startedAt", -1)])
+            .limit(limit)
         )
         return {
             "success": True,
@@ -982,8 +985,8 @@ def _execute_and_persist(db, project_id: str, runner_version: str) -> Dict[str, 
     now = datetime.now(timezone.utc)
     result = evaluate_version(version_id=runner_version, project_id=project_id, base_time=now)
     # The runner spaces attempts seconds apart in synthetic time. Lay the attempts back to back,
-    # each lasting as long as its own events, ending at `now` (or just after the previous
-    # evaluation's last event) so attempts and evaluations never interleave by timestamp.
+    # each lasting as long as its own events and ending at `now`, so attempts never interleave
+    # and nothing is dated in the future. History orders evaluations by `recordedAt`.
     last_event_ts = {}
     for event in result.events:
         if isinstance(event.get("ts"), datetime):
@@ -998,14 +1001,6 @@ def _execute_and_persist(db, project_id: str, runner_version: str) -> Dict[str, 
         duration = max(last_event_ts.get(run_key, start) - start, timedelta(0)) + timedelta(milliseconds=1)
         durations.append((run_key, start, duration))
     batch_start = now - sum((d for _, _, d in durations), timedelta(0))
-    previous = db["events"].find_one(
-        {"projectId": project_id, "versionId": runner_version}, sort=[("ts", -1)]
-    )
-    previous_ts = previous.get("ts") if previous else None
-    if isinstance(previous_ts, datetime):
-        if previous_ts.tzinfo is None:
-            previous_ts = previous_ts.replace(tzinfo=timezone.utc)
-        batch_start = max(batch_start, previous_ts + timedelta(milliseconds=1))
     time_shift = {}
     cursor = batch_start
     for run_key, start, duration in durations:
@@ -1025,6 +1020,7 @@ def _execute_and_persist(db, project_id: str, runner_version: str) -> Dict[str, 
         run_doc["projectId"] = project_id
         run_doc["versionId"] = runner_version
         run_doc["evaluationId"] = evaluation_id
+        run_doc["recordedAt"] = now
         run_doc["status"] = "pass" if str(run_doc.get("status", "")).lower() in {"pass", "passed"} else "fail"
         run_doc["latencyMs"] = int(run_doc.get("latencyMs") or 0)
         if not isinstance(run_doc.get("startedAt"), datetime):
