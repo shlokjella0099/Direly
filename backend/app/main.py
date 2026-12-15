@@ -14,6 +14,10 @@ from backend.app.analysis.compare import (
     diff_tools,
 )
 from backend.app.analysis.event_store import insert_events_safe
+from backend.app.analysis.stats import (
+    failure_counts_by_fingerprint,
+    success_rate_by_version,
+)
 from backend.app.db import get_client, get_db
 from runner.evaluator import evaluate_version, replay_version
 
@@ -152,55 +156,85 @@ def _find_version(db, project_id: str, version_id: str):
 
 
 def _parameter_alignment(doc: Dict[str, Any]) -> Dict[str, Any]:
-    config = doc.get("agentConfig") or {}
-    prompt = str(config.get("systemPrompt") or "")
-    tool_schemas = config.get("toolSchemas") or []
+    """Describe the stored get_order schema and code commit for one version.
 
+    The OrderBot manifests keep the parameter the tool requires on the tool
+    schema, and the code change as a commit id. This check reports those stored
+    fields. It does not re-run the agent.
+    """
+    components = _components_for_version(doc)
+    tools = components.get("tools") or []
     order_tool = next(
         (
             tool
-            for tool in tool_schemas
-            if isinstance(tool, dict) and tool.get("name") == "order_details"
+            for tool in tools
+            if isinstance(tool, dict) and tool.get("name") in {"get_order", "order_details"}
         ),
         None,
     )
+    code = components.get("code") if isinstance(components.get("code"), dict) else {}
+    commit = code.get("commit")
+
     if order_tool is None:
         return {
-            "aligned": False,
+            "schemaParameter": None,
             "promptParameter": None,
             "schemaProperties": [],
             "requiredParameters": [],
-            "message": "The order_details tool schema was not found.",
+            "codeCommit": commit,
+            "tool": None,
+            "message": "No get_order tool schema was stored for this version.",
         }
 
     parameters = order_tool.get("parameters") or {}
-    properties = parameters.get("properties") or {}
-    required = parameters.get("required") or []
-    prompt_parameter = next(
-        (p for p in ("order_id", "orderId") if p in prompt), None
+    properties = list((parameters.get("properties") or {}).keys())
+    required = list(parameters.get("required") or [])
+    schema_parameter = required[0] if required else None
+    message = (
+        f"Stored {order_tool.get('name')} schema requires "
+        f"'{schema_parameter}'. Code commit is {commit or 'not recorded'}."
     )
-    schema_properties = list(properties.keys())
-    required_parameters = list(required)
-    aligned = (
-        prompt_parameter is not None
-        and prompt_parameter in schema_properties
-        and prompt_parameter in required_parameters
-    )
-
-    if prompt_parameter is None:
-        message = "Could not identify the order parameter in the system prompt."
-    elif aligned:
-        message = f"Prompt parameter '{prompt_parameter}' matches the required tool schema."
-    else:
-        message = f"Prompt parameter '{prompt_parameter}' does not match the tool schema."
-
     return {
-        "aligned": aligned,
-        "promptParameter": prompt_parameter,
-        "schemaProperties": schema_properties,
-        "requiredParameters": required_parameters,
+        "schemaParameter": schema_parameter,
+        "promptParameter": schema_parameter,
+        "schemaProperties": properties,
+        "requiredParameters": required,
+        "codeCommit": commit,
+        "tool": order_tool.get("name"),
         "message": message,
     }
+
+
+def _median(values: List[Any]) -> Optional[float]:
+    numbers = sorted(value for value in values if isinstance(value, (int, float)))
+    if not numbers:
+        return None
+    middle = len(numbers) // 2
+    if len(numbers) % 2:
+        return float(numbers[middle])
+    return (numbers[middle - 1] + numbers[middle]) / 2.0
+
+
+def _failed_cases(db, project_id: str, version_id: str) -> Dict[str, set]:
+    rows = db["runs"].aggregate([
+        {"$match": {"projectId": project_id, "versionId": version_id}},
+        {
+            "$group": {
+                "_id": "$caseId",
+                "fails": {"$sum": {"$cond": [{"$eq": ["$status", "fail"]}, 1, 0]}},
+            }
+        },
+    ])
+    all_cases = set()
+    failed = set()
+    for row in rows:
+        case_id = row.get("_id")
+        if not case_id:
+            continue
+        all_cases.add(case_id)
+        if row.get("fails"):
+            failed.add(case_id)
+    return {"all": all_cases, "failed": failed}
 
 @app.post("/api/projects", status_code=201)
 def create_project(request: ProjectCreateRequest):
@@ -594,7 +628,7 @@ def health():
 def compare(
     baseline: str = Query(...),
     candidate: str = Query(...),
-    project_id: str = Query("order-support-service"),
+    project_id: str = Query("orderbot"),
 ):
     client = None
     try:
@@ -638,7 +672,7 @@ def compare(
 @app.get("/api/findings")
 def findings(
     version_id: str = Query(...),
-    project_id: str = Query("order-support-service"),
+    project_id: str = Query("orderbot"),
 ):
     client = None
     try:
@@ -707,7 +741,7 @@ def events(
 
 @app.get("/api/history")
 def history(
-    project_id: str = Query("order-support-service"),
+    project_id: str = Query("orderbot"),
     version_id: Optional[str] = Query(None),
     limit: int = Query(50, ge=1, le=200),
 ):
@@ -738,10 +772,10 @@ def history(
 
 @app.get("/api/verify-config")
 def verify_config(
-    project_id: str = Query("order-support-service"),
-    baseline: str = Query("version-a"),
-    regressed: str = Query("version-b"),
-    candidate: str = Query("version-c"),
+    project_id: str = Query("orderbot"),
+    baseline: str = Query("A"),
+    regressed: str = Query("B"),
+    candidate: str = Query("C"),
 ):
     client = None
     try:
@@ -769,19 +803,155 @@ def verify_config(
             "versions": requested,
             "configurationChecks": checks,
             "summary": {
-                "baselineAligned": checks[baseline]["aligned"],
-                "regressedAligned": checks[regressed]["aligned"],
-                "candidateAligned": checks[candidate]["aligned"],
-                "candidateConfigurationAligned": checks[candidate]["aligned"],
+                "baselineSchema": checks[baseline]["schemaParameter"],
+                "regressedSchema": checks[regressed]["schemaParameter"],
+                "candidateSchema": checks[candidate]["schemaParameter"],
+                "baselineCommit": checks[baseline]["codeCommit"],
+                "regressedCommit": checks[regressed]["codeCommit"],
+                "candidateCommit": checks[candidate]["codeCommit"],
+                "schemaChanged": checks[baseline]["schemaParameter"] != checks[regressed]["schemaParameter"],
+                "codeCommitChanged": checks[regressed]["codeCommit"] != checks[candidate]["codeCommit"],
             },
             "runtimeReplayPerformed": False,
             "databaseWrites": False,
-            "note": "This checks stored prompt/schema alignment only; it does not execute the Atlas configuration.",
+            "note": "This reads the stored tool schema and code commit. It does not execute the agent.",
         }
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Configuration verification unavailable. Check database connectivity.") from exc
+    finally:
+        if client is not None:
+            client.close()
+
+
+@app.get("/api/overview")
+def overview(
+    project_id: str = Query("orderbot"),
+    baseline: str = Query("A"),
+    candidate: str = Query("B"),
+    patch: str = Query("C"),
+):
+    """Return stored pass rates, failure patterns, and the saved finding.
+
+    Reads the runs, events, and findings already saved for the project.
+    Pass rates are refreshed through the existing stats aggregation.
+    """
+    client = None
+    try:
+        client = get_client()
+        db = get_db(client)
+        project = db["projects"].find_one(
+            {"$or": [{"_id": project_id}, {"projectId": project_id}]},
+            {"_id": 1, "name": 1},
+        )
+        if project is None:
+            raise HTTPException(status_code=404, detail=f"Project '{project_id}' was not found.")
+
+        rates = success_rate_by_version(db, project_id)
+        rate_map = {row["versionId"]: row for row in rates}
+        for version_id in (baseline, candidate, patch):
+            latencies = [
+                doc.get("latencyMs")
+                for doc in db["runs"].find(
+                    {"projectId": project_id, "versionId": version_id},
+                    {"latencyMs": 1, "_id": 0},
+                )
+            ]
+            if version_id in rate_map:
+                rate_map[version_id]["medianLatencyMs"] = _median(latencies)
+
+        baseline_cases = _failed_cases(db, project_id, baseline)
+        candidate_cases = _failed_cases(db, project_id, candidate)
+        all_cases = baseline_cases["all"] | candidate_cases["all"]
+        regressed = candidate_cases["failed"] - baseline_cases["failed"]
+        persisted = candidate_cases["failed"] & baseline_cases["failed"]
+        recovered = baseline_cases["failed"] - candidate_cases["failed"]
+        stable = all_cases - baseline_cases["failed"] - candidate_cases["failed"]
+
+        baseline_fingerprints = {
+            row["fingerprint"]
+            for row in failure_counts_by_fingerprint(db, project_id, baseline)
+        }
+        pattern_rows = list(db["events"].aggregate([
+            {
+                "$match": {
+                    "projectId": project_id,
+                    "versionId": candidate,
+                    "type": "error",
+                }
+            },
+            {
+                "$lookup": {
+                    "from": "runs",
+                    "localField": "runId",
+                    "foreignField": "_id",
+                    "as": "run",
+                }
+            },
+            {"$unwind": {"path": "$run", "preserveNullAndEmptyArrays": True}},
+            {
+                "$group": {
+                    "_id": "$payload.fingerprint",
+                    "pattern": {"$first": "$payload.pattern"},
+                    "tool": {"$first": "$payload.tool"},
+                    "message": {"$first": "$payload.message"},
+                    "count": {"$sum": 1},
+                    "cases": {"$addToSet": "$run.caseId"},
+                }
+            },
+            {"$sort": {"count": -1}},
+        ]))
+        patterns = []
+        for row in pattern_rows:
+            cases = sorted(case for case in row.get("cases") or [] if case)
+            fingerprint = row.get("_id") or "unknown"
+            is_new = fingerprint not in baseline_fingerprints
+            patterns.append({
+                "id": fingerprint,
+                "errorCategory": row.get("pattern") or "other",
+                "description": row.get("message") or row.get("pattern") or "Stored error",
+                "affectedCount": len(cases),
+                "affectedCases": cases,
+                "affectedPct": f"{len(cases)}/{len(all_cases) or len(cases)} cases",
+                "targetTool": row.get("tool") or "unknown",
+                "eventCount": row.get("count") or 0,
+                "isNewRegression": is_new,
+                "status": "NEW REGRESSION" if is_new else "ALSO ON BASELINE",
+                "firstSeen": candidate,
+                "previewSnippet": row.get("message") or "",
+            })
+
+        findings = []
+        for record in db["findings"].find(
+            {"projectId": project_id, "versionId": candidate}
+        ).sort("createdAt", -1):
+            record.pop("_id", None)
+            findings.append(record)
+
+        return {
+            "success": True,
+            "source": "mongodb",
+            "projectId": project_id,
+            "projectName": project.get("name") or project_id,
+            "versions": {"baseline": baseline, "candidate": candidate, "patch": patch},
+            "rates": [rate_map[version_id] for version_id in (baseline, candidate, patch) if version_id in rate_map],
+            "cohort": {
+                "baseline": baseline,
+                "candidate": candidate,
+                "totalCases": len(all_cases),
+                "regressedCases": len(regressed),
+                "persistedFailures": len(persisted),
+                "recoveredCases": len(recovered),
+                "stableCases": len(stable),
+            },
+            "patterns": patterns,
+            "findings": _json_safe(findings),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Overview is unavailable. Check the database connection and API logs.") from exc
     finally:
         if client is not None:
             client.close()

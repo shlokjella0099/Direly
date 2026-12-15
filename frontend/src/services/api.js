@@ -7,12 +7,12 @@
 const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 
-const DEFAULT_PROJECT_ID = 'order-support-service';
+const DEFAULT_PROJECT_ID = 'orderbot';
 
 export const LIVE_VERSIONS = {
-  baseline: 'version-a',
-  candidate: 'version-b',
-  patch: 'version-c',
+  baseline: 'A',
+  candidate: 'B',
+  patch: 'C',
 };
 
 export const DEMO_DATA = {
@@ -188,6 +188,27 @@ export async function createProject(payload) {
   }
 }
 
+
+export async function fetchOverview(
+  projectId = DEFAULT_PROJECT_ID,
+  baseline = LIVE_VERSIONS.baseline,
+  candidate = LIVE_VERSIONS.candidate,
+  patch = LIVE_VERSIONS.patch,
+) {
+  try {
+    const params = new URLSearchParams({
+      project_id: projectId,
+      baseline,
+      candidate,
+      patch,
+    });
+    const data = await getJson(`/api/overview?${params}`);
+    return { data, isLive: true, source: data.source || 'api', error: null };
+  } catch (err) {
+    console.error(`[DIRELY API] Overview request failed: ${err.message}`);
+    return { data: null, isLive: false, source: 'unavailable', error: err.message };
+  }
+}
 
 export async function fetchComparison(
   baseline = LIVE_VERSIONS.baseline,

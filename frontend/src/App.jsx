@@ -13,8 +13,7 @@ import TraceModal from './components/TraceModal';
 import { ArrowRight, ArrowLeft } from 'lucide-react';
 
 import {
-  fetchComparison,
-  fetchFindings,
+  fetchOverview,
   fetchEvents,
   fetchHistory,
   triggerReplay,
@@ -30,19 +29,27 @@ import {
 } from './services/api';
 
 
-const PROJECT_ID = 'order-support-service';
+const PROJECT_ID = 'orderbot';
+
+function percentRate(rate) {
+  if (typeof rate !== 'number' || !Number.isFinite(rate)) return null;
+  return rate <= 1 ? rate * 100 : rate;
+}
 
 function normalizeEvent(event) {
+  const payload = event.payload || {};
   const error = event.error;
   const isFailure =
+    String(event.type || '').toLowerCase() === 'error' ||
     String(event.status || '').toUpperCase() === 'FAILURE' ||
     Boolean(error);
 
   const timestamp = event.timestamp || event.ts || null;
   const description =
     error?.message ||
+    payload.message ||
     event.description ||
-    `${event.name || event.type || 'Event'} ${isFailure ? 'failed' : 'recorded'}`;
+    `${event.name || payload.tool || event.type || 'Event'} ${isFailure ? 'failed' : 'recorded'}`;
 
   return {
     ...event,
@@ -69,60 +76,128 @@ function buildInspectionArtifact(event) {
     type: event.type,
     status: event.status,
     timestamp: event.timestamp,
-    tool: event.name,
+    tool: event.name || event.payload?.tool || null,
     payload: event.inputPayload ?? event.payload ?? null,
     output: event.outputPayload ?? null,
     schema: event.schema ?? event.toolSchema ?? null,
-    error: event.error ?? null,
+    error: event.error ?? (event.payload?.message ? { message: event.payload.message } : null),
     latencyMs: event.latencyMs,
     tokensUsed: event.tokensUsed,
   };
 }
 
-function buildLiveDashboard(comparison, findingsResponse, eventsResponse) {
-  const findings = findingsResponse.data.findings || [];
+function rateById(rates, versionId) {
+  return (rates || []).find((row) => row.versionId === versionId) || {};
+}
+
+function buildLiveDashboard(overview, eventsResponse) {
+  const rates = overview.rates || [];
+  const baseline = rateById(rates, LIVE_VERSIONS.baseline);
+  const candidate = rateById(rates, LIVE_VERSIONS.candidate);
+  const patch = rateById(rates, LIVE_VERSIONS.patch);
+  const findings = overview.findings || [];
   const finding = findings[0] || null;
+  const cohort = overview.cohort || {};
   const rawEvents = eventsResponse.data.events || [];
   const normalizedEvents = rawEvents.map(normalizeEvent);
-  const inspectionArtifact = buildInspectionArtifact(rawEvents[0] || null);
+  const failingEvent = rawEvents.find((event) => event.type === 'error') || rawEvents[0] || null;
+  const inspectionArtifact = buildInspectionArtifact(failingEvent);
+  const baselineRate = percentRate(baseline.passRate);
+  const candidateRate = percentRate(candidate.passRate);
+  const patchRate = percentRate(patch.passRate);
 
   return {
-    ...DEMO_DATA,
     project: {
-      ...DEMO_DATA.project,
-      projectId: comparison.data?.projectId || PROJECT_ID,
-      id: comparison.data?.projectId || PROJECT_ID,
-      name: 'Order Support AI Assistant',
+      projectId: overview.projectId || PROJECT_ID,
+      id: overview.projectId || PROJECT_ID,
+      name: overview.projectName || 'OrderBot',
+      evaluatedAt: 'Loaded from stored runs',
     },
-    culpritAttribution: finding
-      ? {
-          finding,
-          plainEnglish: finding.plainEnglish || {},
-          topCulprit: finding.topCulprit || null,
-          verdict: finding.verdict || {},
-          evidenceIds:
-            finding.topCulprit?.supportingEventIds ||
-            finding.plainEnglish?.evidentialEventIds ||
-            [],
-          inspectionArtifact,
-        }
-      : {
-          finding: null,
-          plainEnglish: {},
-          topCulprit: null,
-          verdict: {},
-          evidenceIds: [],
-          inspectionArtifact,
-        },
+    versions: {
+      baseline: LIVE_VERSIONS.baseline,
+      candidate: LIVE_VERSIONS.candidate,
+      patch: LIVE_VERSIONS.patch,
+    },
+    metrics: {
+      baselineVersion: LIVE_VERSIONS.baseline,
+      candidateVersion: LIVE_VERSIONS.candidate,
+      patchVersion: LIVE_VERSIONS.patch,
+      baselineSuccessRate: baselineRate,
+      baselinePassed: baseline.passes ?? 0,
+      baselineTotal: baseline.runs ?? 0,
+      baselineFails: baseline.failures ?? 0,
+      baselineP50: baseline.medianLatencyMs ?? null,
+      candidateSuccessRate: candidateRate,
+      candidatePassed: candidate.passes ?? 0,
+      candidateTotal: candidate.runs ?? 0,
+      candidateFails: candidate.failures ?? 0,
+      candidateP50: candidate.medianLatencyMs ?? null,
+      patchSuccessRate: patchRate,
+      patchPassed: patch.passes ?? 0,
+      patchTotal: patch.runs ?? 0,
+      rateDropPp: baselineRate != null && candidateRate != null ? candidateRate - baselineRate : null,
+      newlyRegressedCases: cohort.regressedCases ?? 0,
+      totalCases: cohort.totalCases ?? 0,
+      persistedFailures: cohort.persistedFailures ?? 0,
+      confidence: finding?.confidence || 'unavailable',
+    },
+    cohort: {
+      ...cohort,
+      baselinePasses: baseline.passes ?? 0,
+      baselineRuns: baseline.runs ?? 0,
+      baselinePassRate: baselineRate,
+      candidatePasses: candidate.passes ?? 0,
+      candidateRuns: candidate.runs ?? 0,
+      candidatePassRate: candidateRate,
+      baselineP50: baseline.medianLatencyMs ?? null,
+      candidateP50: candidate.medianLatencyMs ?? null,
+    },
+    failurePatterns: overview.patterns || [],
+    culpritAttribution: {
+      finding: finding
+        ? {
+            ...finding,
+            plainEnglish: {
+              headline: `Suspected cause: ${finding.suspectedComponent || 'unknown component'}`,
+              summary: finding.reason,
+              evidentialEventIds: finding.evidenceRefs || [],
+            },
+            topCulprit: {
+              title: finding.reason,
+              confidence: finding.confidence,
+              score: finding.score,
+              description: finding.reason,
+              supportingEventIds: finding.evidenceRefs || [],
+              evidenceCount: (finding.evidenceRefs || []).length,
+              disclaimer: 'This is a ranked hypothesis from stored run evidence, not a proven root cause.',
+            },
+            verdict: {
+              verdict: finding.status || 'open',
+              recommendation: 'Compare the supporting events with the tool schema change before changing the agent.',
+            },
+          }
+        : null,
+      evidenceIds: finding?.evidenceRefs || [],
+      inspectionArtifact,
+    },
+    fixVerification: {
+      baselineRate,
+      candidateRate,
+      patchRate,
+      baselineRuns: baseline.runs ?? 0,
+      candidateRuns: candidate.runs ?? 0,
+      patchRuns: patch.runs ?? 0,
+      status: finding?.status || 'unavailable',
+      reason: finding?.reason || '',
+    },
     eventProgression: {
-      caseId: rawEvents[0]?.testCaseId || null,
+      caseId: failingEvent?.runId || null,
       events: normalizedEvents,
     },
     liveApi: {
-      comparison: comparison.data,
       findingCount: findings.length,
       eventCount: rawEvents.length,
-      source: findingsResponse.data.source || 'api',
+      source: overview.source || 'mongodb',
     },
   };
 }
@@ -343,7 +418,7 @@ export default function App() {
   const [executionError, setExecutionError] = useState('');
 
   const [data, setData] = useState(DEMO_DATA);
-  const [isLiveApi, setIsLiveApi] = useState(false);
+  const [isLiveApi, setIsLiveApi] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isReplaying, setIsReplaying] = useState(false);
   const [liveError, setLiveError] = useState('');
@@ -542,13 +617,17 @@ export default function App() {
     setHistoryError('');
 
     try {
-      const response = await fetchHistory(selectedProjectId, LIVE_VERSIONS.patch, 10);
-
-      if (!response.isLive || !response.data?.success) {
-        throw new Error(response.error || 'The history API did not return saved records.');
+      const responses = await Promise.all([
+        fetchHistory(selectedProjectId, LIVE_VERSIONS.baseline, 8),
+        fetchHistory(selectedProjectId, LIVE_VERSIONS.candidate, 8),
+        fetchHistory(selectedProjectId, LIVE_VERSIONS.patch, 8),
+      ]);
+      const failed = responses.find((response) => !response.isLive || !response.data?.success);
+      if (failed) {
+        throw new Error(failed.error || 'The history API did not return saved records.');
       }
 
-      setHistoryRuns(response.data.runs || []);
+      setHistoryRuns(responses.flatMap((response) => response.data.runs || []));
       setHistoryUpdatedAt(new Date().toISOString());
     } catch (error) {
       setHistoryError(error.message || 'Could not load saved history.');
@@ -574,22 +653,32 @@ export default function App() {
     setEventsError('');
 
     try {
-      const [comparison, findingsResponse, eventsResponse] = await Promise.all([
-        fetchComparison(LIVE_VERSIONS.baseline, LIVE_VERSIONS.candidate, selectedProjectId),
-        fetchFindings(LIVE_VERSIONS.candidate, selectedProjectId),
+      const [overview, eventsResponse] = await Promise.all([
+        fetchOverview(
+          selectedProjectId,
+          LIVE_VERSIONS.baseline,
+          LIVE_VERSIONS.candidate,
+          LIVE_VERSIONS.patch,
+        ),
         fetchEvents(LIVE_VERSIONS.candidate, { limit: 100 }),
       ]);
 
-      if (!comparison.isLive) throw new Error(comparison.error || 'Could not load the version comparison.');
-      if (!findingsResponse.isLive) throw new Error(findingsResponse.error || 'Could not load stored findings.');
+      if (!overview.isLive || !overview.data?.success) {
+        throw new Error(overview.error || 'Could not load the stored overview.');
+      }
 
-      setData(buildLiveDashboard(
-        comparison,
-        findingsResponse,
+      const nextData = buildLiveDashboard(
+        overview.data,
         eventsResponse.isLive
           ? eventsResponse
           : { data: { events: [], source: 'unavailable' } },
-      ));
+      );
+      setData(nextData);
+      const firstPattern = nextData.failurePatterns[0];
+      if (firstPattern) {
+        setSelectedPatternId(firstPattern.id);
+        setSelectedCaseId(firstPattern.affectedCases?.[0] || '');
+      }
 
       if (!eventsResponse.isLive) {
         setEventsError(eventsResponse.error || 'Could not load stored execution events.');
@@ -597,11 +686,10 @@ export default function App() {
     } catch (error) {
       console.error('[DIRELY] Live dashboard loading failed:', error);
       setLiveError(error.message || 'Could not load live data.');
-      setData(DEMO_DATA);
     } finally {
       setIsRefreshing(false);
     }
-  }, [isLiveApi]);
+  }, [isLiveApi, selectedProjectId]);
 
   useEffect(() => {
     loadData();
@@ -618,7 +706,7 @@ export default function App() {
 
     try {
       const response = await triggerReplay({
-        projectId: PROJECT_ID,
+        projectId: selectedProjectId,
         versionId: LIVE_VERSIONS.patch,
         baselineVersionId: LIVE_VERSIONS.baseline,
       });
@@ -664,6 +752,8 @@ export default function App() {
           onSelectSection={setActiveSection}
           isLiveApi={isLiveApi}
           onToggleApiMode={handleToggleApiMode}
+          projectName={isLiveApi ? data.project?.name || 'OrderBot' : 'Demo sandbox'}
+          runSummary={isLiveApi ? `${data.metrics?.baselineTotal || 0} stored runs in ${LIVE_VERSIONS.baseline}` : 'Sample numbers'}
         />
 
         <main className="flex-1 overflow-y-auto px-6 py-6 max-w-6xl">
@@ -706,7 +796,7 @@ export default function App() {
                 ))}
               </select>
               <p className="mt-2 text-xs text-slate-500">
-                Project registration is live. Existing analysis and replay panels still use the Order Support Service project.
+                Analysis uses the selected project with versions {LIVE_VERSIONS.baseline}, {LIVE_VERSIONS.candidate}, and {LIVE_VERSIONS.patch}.
               </p>
             </div>
 
@@ -1050,7 +1140,9 @@ export default function App() {
           {activeSection === 'verification' && (
             <div className="space-y-6 animate-fadeIn">
               <FixVerification
-                verificationData={data.fixVerification}
+                stored={data.fixVerification}
+                projectId={selectedProjectId}
+                versions={LIVE_VERSIONS}
                 onTriggerReplay={handleReplay}
                 isReplaying={isReplaying}
               />
@@ -1097,11 +1189,8 @@ export default function App() {
                     Project: {selectedProjectId} · Versions: {LIVE_VERSIONS.baseline} → {LIVE_VERSIONS.candidate}
                   </p>
                   <p className="text-slate-400">Stored findings: {data.liveApi?.findingCount ?? 0}</p>
-                  <p className="text-slate-400">Stored events: {data.liveApi?.eventCount ?? 0}</p>
+                  <p className="text-slate-400">Stored events loaded for version {LIVE_VERSIONS.candidate}: {data.liveApi?.eventCount ?? 0}</p>
                   {eventsError && <p className="text-amber-300">Event data unavailable: {eventsError}</p>}
-                  <p className="text-amber-300">
-                    Some dashboard metrics and panels still use illustrative demo data.
-                  </p>
                 </div>
               )}
             </div>

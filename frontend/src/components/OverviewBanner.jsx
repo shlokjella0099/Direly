@@ -22,7 +22,7 @@ export default function OverviewBanner({ metrics, project }) {
 
         <div className="flex items-center gap-1.5 text-xs text-slate-400">
           <Clock className="w-3.5 h-3.5 text-slate-500" />
-          <span>{project?.evaluatedAt || 'Evaluated 14 minutes ago on runner-c4-highcpu-8'}</span>
+          <span>{project?.evaluatedAt || 'Waiting for stored runs'}</span>
         </div>
       </div>
 
@@ -37,19 +37,19 @@ export default function OverviewBanner({ metrics, project }) {
               REGRESSION DETECTED
             </span>
             <span className="text-slate-400 font-mono">
-              • Baseline: <span className="text-emerald-400">v1.4.0</span> → Candidate: <span className="text-amber-400">v1.5.0</span> —{' '}
+              • Baseline: <span className="text-emerald-400">{metrics?.baselineVersion || 'A'}</span> → Candidate: <span className="text-amber-400">{metrics?.candidateVersion || 'B'}</span> —{' '}
             </span>
-            <span>The candidate version exhibits a </span>
-            <span className="font-bold text-amber-300 font-mono">-24.0 percentage point</span>
-            <span> evaluation pass rate drop and </span>
-            <span className="font-bold text-amber-300 font-mono">+280ms P50</span>
-            <span> latency degradation across 200 evaluated test cases.</span>
+            <span>Pass rate moved by </span>
+            <span className="font-bold text-amber-300 font-mono">
+              {typeof metrics?.rateDropPp === 'number' ? `${metrics.rateDropPp.toFixed(1)} percentage points` : 'an unknown amount'}
+            </span>
+            <span> across {metrics?.baselineTotal ?? 0} runs and {metrics?.totalCases ?? 0} cases.</span>
           </div>
         </div>
 
         <div className="shrink-0 flex items-center">
           <span className="px-2.5 py-1 text-[11px] font-bold font-mono tracking-wider bg-amber-950/60 border border-amber-500/50 text-amber-300 rounded shadow-sm">
-            CONFIDENCE: HIGH
+            CONFIDENCE: {String(metrics?.confidence || 'unavailable').toUpperCase()}
           </span>
         </div>
       </div>
