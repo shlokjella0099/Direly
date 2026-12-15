@@ -161,6 +161,7 @@ def test_verify_fix_flaky_fix_version_is_inconclusive(test_db):
     res = verify_fix(test_db, "orderbot", bad_version_id="B", fix_version_id="C", baseline_version_id="A")
 
     assert res["result"] == "inconclusive"
+    assert {c["name"]: c["passed"] for c in res["criteria"]}["fix_stable"] is False
     assert "flaky" in res["reason"]
     assert res["metrics"]["fixFlakiness"] == 0.25
     assert res["metrics"]["flakyCases"] == flaky_cases
@@ -171,4 +172,5 @@ def test_verify_fix_unknown_fix_version_is_inconclusive(test_db):
     seed_demo(test_db)
     res = verify_fix(test_db, "orderbot", bad_version_id="B", fix_version_id="does-not-exist", baseline_version_id="A")
     assert res["result"] == "inconclusive"
+    assert res["criteria"][0]["name"] == "min_runs" and res["newRegressions"] == []
     assert "insufficient runs" in res["reason"]
