@@ -6,3 +6,6 @@ uvicorn>=0.20.0
 
 # FastAPI multipart file uploads
 python-multipart>=0.0.9
+
+# FastAPI TestClient (tests)
+httpx>=0.27,<1

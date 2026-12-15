@@ -120,8 +120,9 @@ def seed_demo(db: Optional[Database] = None, run_analysis: bool = True) -> Dict[
     # Clear prior state for this project. version_stats is included because
     # stats.success_rate_by_version $merges into it; leaving stale rows would let
     # an older run's pass rates leak into a later analysis.
-    for collection in ("projects", "versions", "runs", "events", "findings", "version_stats"):
+    for collection in ("versions", "runs", "events", "findings", "version_stats"):
         database[collection].delete_many({"projectId": PROJECT_ID})
+    database["projects"].delete_one({"_id": PROJECT_ID})
 
     database["projects"].insert_one(
         {
