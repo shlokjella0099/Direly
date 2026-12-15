@@ -12,7 +12,12 @@ export default function Header({
   onRefresh,
   onReplay,
   isRefreshing,
-  isReplaying
+  isReplaying,
+  projectName = 'Order Support Agent',
+  baselineLabel = 'v1.4.0',
+  candidateLabel = 'v1.5.0',
+  runLabel = 'Run #4102',
+  caseSummary = '200 cases',
 }) {
   return (
     <header className="h-14 border-b border-[#1e2638] bg-[#0d121d]/90 backdrop-blur sticky top-0 z-30 px-4 flex items-center justify-between">
@@ -40,7 +45,7 @@ export default function Header({
           <div className="text-slate-400 flex items-center gap-1.5">
             <span>Projects</span>
             <span className="text-slate-600">/</span>
-            <span className="text-slate-300 font-medium">Order Support Agent</span>
+            <span className="text-slate-300 font-medium">{projectName}</span>
             <span className="text-slate-600">/</span>
             <span className="text-purple-300 font-semibold">Overview</span>
           </div>
@@ -48,13 +53,13 @@ export default function Header({
           {/* Version Selector Pill */}
           <div className="flex items-center bg-[#131a29] border border-[#222e44] rounded-md px-2 py-1 text-xs gap-2 shadow-inner">
             <div className="flex items-center gap-1.5 text-slate-300 font-mono">
-              <span className="text-emerald-400">v1.4.0</span>
+              <span className="text-emerald-400">{baselineLabel}</span>
               <span className="text-slate-500 text-[10px]">(baseline)</span>
               <ChevronDown className="w-3 h-3 text-slate-500" />
             </div>
             <ArrowRight className="w-3 h-3 text-slate-500" />
             <div className="flex items-center gap-1.5 text-slate-300 font-mono">
-              <span className="text-amber-400">v1.5.0</span>
+              <span className="text-amber-400">{candidateLabel}</span>
               <span className="text-slate-500 text-[10px]">(candidate)</span>
               <ChevronDown className="w-3 h-3 text-slate-500" />
             </div>
@@ -63,9 +68,9 @@ export default function Header({
           {/* Test Run Badge */}
           <div className="flex items-center gap-1.5 px-2.5 py-1 bg-[#131a29] border border-[#222e44] rounded-md text-[11px] text-slate-300">
             <FlaskConical className="w-3.5 h-3.5 text-purple-400" />
-            <span className="font-mono text-slate-200">Run #4102</span>
+            <span className="font-mono text-slate-200">{runLabel}</span>
             <span className="text-slate-500">•</span>
-            <span className="text-slate-400">200 cases</span>
+            <span className="text-slate-400">{caseSummary}</span>
           </div>
         </div>
       </div>
