@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
@@ -13,11 +13,12 @@ from backend.app.analysis.compare import (
     canonical_json_hash,
     diff_tools,
 )
-from backend.app.analysis.event_store import insert_events_safe
+from backend.app.analysis.event_store import compute_event_id, insert_events_safe
 from backend.app.analysis.stats import (
     failure_counts_by_fingerprint,
     success_rate_by_version,
 )
+from backend.app.analysis.verify import verify_fix
 from backend.app.db import get_client, get_db
 from runner.evaluator import evaluate_version, replay_version
 
@@ -69,10 +70,23 @@ VERSION_MAP = {
 }
 
 
+DEMO_PROJECT_ID = "orderbot"
+PROJECT_ALIASES = {"order-support-service": DEMO_PROJECT_ID, DEMO_PROJECT_ID: DEMO_PROJECT_ID}
+
+
 class ReplayRequest(BaseModel):
-    projectId: str = "order-support-service"
+    projectId: str = DEMO_PROJECT_ID
     versionId: str
     baselineVersionId: Optional[str] = None
+
+
+class VerifyRequest(BaseModel):
+    projectId: str = DEMO_PROJECT_ID
+    badVersionId: str
+    fixVersionId: str
+    baselineVersionId: Optional[str] = None
+    execute: bool = False
+    minRuns: int = Field(default=10, ge=1, le=1000)
 
 
 class ProjectCreateRequest(BaseModel):
@@ -754,7 +768,10 @@ def history(
         if version_id:
             query["versionId"] = version_id
         records = list(
-            db["runs"].find(query, {"_id": 0}).sort("startedAt", -1).limit(limit)
+            db["runs"]
+            .find(query, {"_id": 0})
+            .sort([("recordedAt", -1), ("startedAt", -1)])
+            .limit(limit)
         )
         return {
             "success": True,
@@ -957,117 +974,151 @@ def overview(
             client.close()
 
 
+def _execute_and_persist(db, project_id: str, runner_version: str) -> Dict[str, Any]:
+    """Run the local runner for one version and save its runs and events.
+
+    Runs are stored under the same projectId/versionId the analysis reads, with
+    unique per-evaluation run IDs so repeated evaluations never collide.
+    """
+    evaluation_id = uuid4().hex[:12]
+    # Evaluate in memory first; no DB changes until execution finishes.
+    now = datetime.now(timezone.utc)
+    result = evaluate_version(version_id=runner_version, project_id=project_id, base_time=now)
+    # The runner spaces attempts seconds apart in synthetic time. Lay the attempts back to back,
+    # each lasting as long as its own events and ending at `now`, so attempts never interleave
+    # and nothing is dated in the future. History orders evaluations by `recordedAt`.
+    last_event_ts = {}
+    for event in result.events:
+        if isinstance(event.get("ts"), datetime):
+            run_key = event.get("runId")
+            last_event_ts[run_key] = max(event["ts"], last_event_ts.get(run_key, event["ts"]))
+    durations = []
+    for original in result.runs:
+        run_key = original.get("_id") or original.get("runId")
+        start = original.get("startedAt")
+        if not isinstance(start, datetime):
+            continue
+        duration = max(last_event_ts.get(run_key, start) - start, timedelta(0)) + timedelta(milliseconds=1)
+        durations.append((run_key, start, duration))
+    batch_start = now - sum((d for _, _, d in durations), timedelta(0))
+    time_shift = {}
+    cursor = batch_start
+    for run_key, start, duration in durations:
+        time_shift[run_key] = start - cursor
+        cursor += duration
+    run_docs = []
+    event_docs = []
+    run_id_map = {}
+
+    for original in result.runs:
+        old_id = original.get("_id") or original.get("runId")
+        new_id = f"run_{evaluation_id}_{original.get('caseId')}_att{original.get('attempt')}"
+        run_id_map[old_id] = new_id
+        run_doc = dict(original)
+        run_doc["_id"] = new_id
+        run_doc["runId"] = new_id
+        run_doc["projectId"] = project_id
+        run_doc["versionId"] = runner_version
+        run_doc["evaluationId"] = evaluation_id
+        run_doc["recordedAt"] = now
+        run_doc["status"] = "pass" if str(run_doc.get("status", "")).lower() in {"pass", "passed"} else "fail"
+        run_doc["latencyMs"] = int(run_doc.get("latencyMs") or 0)
+        if not isinstance(run_doc.get("startedAt"), datetime):
+            run_doc["startedAt"] = now
+        elif old_id in time_shift:
+            run_doc["startedAt"] = run_doc["startedAt"] - time_shift[old_id]
+        run_docs.append(run_doc)
+
+    for original_event in result.events:
+        event = dict(original_event)
+        old_run_id = event.get("runId")
+        new_run_id = run_id_map.get(old_run_id)
+        if not new_run_id:
+            continue
+        seq = int(event.get("seq") or 1)
+        event["runId"] = new_run_id
+        event["projectId"] = project_id
+        event["versionId"] = runner_version
+        event["eventId"] = compute_event_id(new_run_id, seq, event.get("type"))
+        event["seq"] = seq
+        if not isinstance(event.get("ts"), datetime):
+            event["ts"] = now
+        elif old_run_id in time_shift:
+            event["ts"] = event["ts"] - time_shift[old_run_id]
+        event_docs.append(event)
+
+    inserted_runs = 0
+    duplicate_runs = 0
+    for run_doc in run_docs:
+        try:
+            db["runs"].insert_one(run_doc)
+            inserted_runs += 1
+        except Exception as exc:
+            if getattr(exc, "code", None) == 11000:
+                duplicate_runs += 1
+            else:
+                raise
+
+    event_result = insert_events_safe(db, event_docs)
+    return {
+        "projectId": project_id,
+        "versionId": runner_version,
+        "evaluationId": evaluation_id,
+        "runsGenerated": len(run_docs),
+        "runsInserted": inserted_runs,
+        "runsDuplicate": duplicate_runs,
+        "eventsGenerated": len(event_docs),
+        "eventsInserted": event_result["inserted"],
+        "eventsDuplicate": event_result["duplicates"],
+        "eventRejections": event_result["rejected"][:10],
+        "runnerStats": result.stats,
+    }
+
+
+def _resolve_runner_target(db, project_id: str, version_id: str) -> str:
+    """Map a request to a stored, runner-supported version or raise an HTTP error."""
+    runner_version = VERSION_MAP.get(version_id)
+    if runner_version is None:
+        raise HTTPException(status_code=400, detail="Unknown versionId. Expected A, B, or C (or version-a/b/c).")
+    if _find_version(db, project_id, runner_version) is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Version '{runner_version}' is not registered in project '{project_id}'. Seed the demo first.",
+        )
+    return runner_version
+
+
 @app.post("/api/evaluate-and-save")
 def evaluate_and_save(request: ReplayRequest):
     """
     Execute the repository's local runner and persist the result to MongoDB.
 
     This executes local A/B/C manifests, not the agentConfig stored in Atlas.
-    Only the supported project is accepted to prevent accidental cross-project writes.
+    Runs are saved under the canonical demo project so analysis and fix
+    verification read exactly what was executed.
     """
-    if request.projectId != "order-support-service":
-        raise HTTPException(status_code=400, detail="Only order-support-service can be saved by this demo endpoint.")
-    runner_version = VERSION_MAP.get(request.versionId)
-    if runner_version is None:
-        raise HTTPException(status_code=400, detail="Unknown versionId. Expected version-a, version-b, or version-c.")
-    version_id = f"version-{runner_version.lower()}"
-    evaluation_id = uuid4().hex[:12]
+    project_id = PROJECT_ALIASES.get(request.projectId)
+    if project_id is None:
+        raise HTTPException(status_code=400, detail=f"Only the {DEMO_PROJECT_ID} demo project can be executed by this endpoint.")
     client = None
-
     try:
-        # Evaluate in memory first; no DB changes until execution finishes.
-        result = evaluate_version(
-            version_id=runner_version,
-            project_id="orderbot",
-        )
-        now = datetime.now(timezone.utc)
-        run_docs = []
-        event_docs = []
-        run_id_map = {}
-
-        # Use unique IDs for each evaluation and align every event to its run.
-        for original in result.runs:
-            old_id = original.get("_id") or original.get("runId")
-            new_id = f"run_{evaluation_id}_{original.get('caseId')}_att{original.get('attempt')}"
-            run_id_map[old_id] = new_id
-            run_doc = dict(original)
-            run_doc.pop("runId", None)
-            run_doc["_id"] = new_id
-            run_doc["runId"] = new_id
-            run_doc["projectId"] = request.projectId
-            run_doc["versionId"] = version_id
-            run_doc["status"] = "pass" if str(run_doc.get("status", "")).lower() in {"pass", "passed"} else "fail"
-            run_doc["latencyMs"] = int(run_doc.get("latencyMs") or 0)
-            started = run_doc.get("startedAt")
-            if not isinstance(started, datetime):
-                run_doc["startedAt"] = now
-            run_docs.append(run_doc)
-
-        for original_event in result.events:
-            event = dict(original_event)
-            old_run_id = event.get("runId")
-            new_run_id = run_id_map.get(old_run_id)
-            if not new_run_id:
-                continue
-            old_seq = int(event.get("seq") or 1)
-            event_type = event.get("type")
-            event["runId"] = new_run_id
-            event["projectId"] = request.projectId
-            event["versionId"] = version_id
-            event["eventId"] = __import__(
-                "backend.app.analysis.event_store", fromlist=["compute_event_id"]
-            ).compute_event_id(new_run_id, old_seq, event_type)
-            event["seq"] = old_seq
-            event["ts"] = event.get("ts") or now
-            if not isinstance(event["ts"], datetime):
-                event["ts"] = now
-            event_docs.append(event)
-
         client = get_client()
         db = get_db(client)
-
-        # Save runs idempotently; unique runId protects against duplicates.
-        inserted_runs = 0
-        duplicate_runs = 0
-        for run_doc in run_docs:
-            try:
-                db["runs"].insert_one(run_doc)
-                inserted_runs += 1
-            except Exception as exc:
-                if getattr(exc, "code", None) == 11000:
-                    duplicate_runs += 1
-                else:
-                    raise
-
-        event_result = insert_events_safe(db, event_docs)
-        if event_result["rejected"]:
+        runner_version = _resolve_runner_target(db, project_id, request.versionId)
+        saved = _execute_and_persist(db, project_id, runner_version)
+        if saved["eventRejections"]:
             return {
                 "success": False,
                 "persisted": False,
-                "evaluationId": evaluation_id,
-                "runsInserted": inserted_runs,
-                "runsDuplicate": duplicate_runs,
-                "eventsInserted": event_result["inserted"],
-                "eventsDuplicate": event_result["duplicates"],
-                "eventRejections": event_result["rejected"][:10],
+                **saved,
                 "message": "Some events were rejected by MongoDB. Inspect the database validator and logs.",
             }
-
         return {
             "success": True,
             "persisted": True,
             "source": "mongodb",
-            "projectId": request.projectId,
-            "versionId": version_id,
-            "evaluationId": evaluation_id,
-            "runsGenerated": len(run_docs),
-            "runsInserted": inserted_runs,
-            "runsDuplicate": duplicate_runs,
-            "eventsGenerated": len(event_docs),
-            "eventsInserted": event_result["inserted"],
-            "eventsDuplicate": event_result["duplicates"],
-            "runnerStats": result.stats,
-            "historyUrl": f"/api/history?project_id={request.projectId}&version_id={version_id}",
+            **saved,
+            "historyUrl": f"/api/history?project_id={project_id}&version_id={runner_version}",
             "note": "Results were generated by local repository manifests, then saved to MongoDB. Atlas agentConfig was not executed.",
         }
     except HTTPException:
@@ -1079,13 +1130,84 @@ def evaluate_and_save(request: ReplayRequest):
             client.close()
 
 
+@app.post("/api/verify")
+def verify(request: VerifyRequest):
+    """Fix Verification Gatekeeper.
+
+    Optionally executes the fix version first (execute=true), then compares the
+    stored fix runs against the regressed version and the baseline. Every
+    verification is saved to the verifications collection.
+    """
+    project_id = PROJECT_ALIASES.get(request.projectId, request.projectId)
+    client = None
+    try:
+        client = get_client()
+        db = get_db(client)
+        aliases = VERSION_MAP if project_id == DEMO_PROJECT_ID else {}
+        requested = {
+            "badVersionId": aliases.get(request.badVersionId, request.badVersionId),
+            "fixVersionId": aliases.get(request.fixVersionId, request.fixVersionId),
+            "baselineVersionId": aliases.get(request.baselineVersionId, request.baselineVersionId),
+        }
+        for field, version_id in requested.items():
+            if version_id is not None and _find_version(db, project_id, version_id) is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"{field} '{version_id}' is not registered in project '{project_id}'.",
+                )
+
+        execution = None
+        if request.execute:
+            if project_id != DEMO_PROJECT_ID:
+                raise HTTPException(status_code=400, detail=f"execute=true is only supported for the {DEMO_PROJECT_ID} demo project.")
+            runner_version = _resolve_runner_target(db, project_id, requested["fixVersionId"])
+            execution = _execute_and_persist(db, project_id, runner_version)
+            if execution["eventRejections"]:
+                raise HTTPException(status_code=503, detail="Verification runs were rejected by MongoDB validators.")
+
+        outcome = verify_fix(
+            db,
+            project_id,
+            bad_version_id=requested["badVersionId"],
+            fix_version_id=requested["fixVersionId"],
+            baseline_version_id=requested["baselineVersionId"],
+            min_runs=request.minRuns,
+        )
+        record = {
+            "_id": f"ver_{uuid4().hex[:12]}",
+            "projectId": project_id,
+            **requested,
+            "executed": execution is not None,
+            "evaluationId": execution["evaluationId"] if execution else None,
+            "createdAt": datetime.now(timezone.utc),
+            **outcome,
+        }
+        db["verifications"].insert_one(record)
+        return {
+            "success": True,
+            "source": "mongodb",
+            "verificationId": record["_id"],
+            "execution": execution,
+            **_json_safe({k: v for k, v in record.items() if k != "_id"}),
+        }
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Fix verification unavailable. Check the database connection and API logs.") from exc
+    finally:
+        if client is not None:
+            client.close()
+
+
 @app.post("/api/replay")
 def replay(request: ReplayRequest):
     """Run a local replay without database writes."""
     runner_version = VERSION_MAP.get(request.versionId)
     if runner_version is None:
         raise HTTPException(status_code=400, detail="Unknown versionId. Expected version-a, version-b, version-c, A, B, or C.")
-    if request.projectId not in {"order-support-service", "orderbot"}:
+    if request.projectId not in PROJECT_ALIASES:
         raise HTTPException(status_code=400, detail="Unsupported projectId.")
     baseline_version = VERSION_MAP.get(request.baselineVersionId) if request.baselineVersionId else None
     if request.baselineVersionId and baseline_version is None:

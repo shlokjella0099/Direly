@@ -1,9 +1,40 @@
 """Deterministic regression fix verification and finding status progression."""
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from pymongo.database import Database
 
+from backend.app.analysis.flaky import case_outcomes, flaky_report
 from backend.app.analysis.stats import success_rate_by_version, failure_counts_by_fingerprint
+
+MAX_FIX_FLAKINESS = 0.20
+
+STATUS_MAP = {
+    "resolved": "verified_fixed",
+    "remains": "still_failing",
+    "inconclusive": "inconclusive",
+    "new_regressions": "inconclusive",
+}
+
+
+def find_new_regressions(
+    db: Database, project_id: str, reference_version_id: str, fix_version_id: str
+) -> List[Dict[str, Any]]:
+    """Cases that passed every attempt in the reference version but fail most attempts of the fix."""
+    reference = case_outcomes(db, project_id, reference_version_id)
+    fix = case_outcomes(db, project_id, fix_version_id)
+    regressions = []
+    for case_id in sorted(fix):
+        before = reference.get(case_id)
+        after = fix[case_id]
+        if before and before["failures"] == 0 and after["failures"] > after["passes"]:
+            regressions.append({
+                "caseId": case_id,
+                "referencePasses": before["passes"],
+                "referenceAttempts": before["attempts"],
+                "fixFailures": after["failures"],
+                "fixAttempts": after["attempts"],
+            })
+    return regressions
 
 
 def verify_fix(
@@ -28,7 +59,9 @@ def verify_fix(
 
     Returns:
         Dict[str, Any]: Decision outcome dictionary containing:
-            - 'result': 'resolved' | 'remains' | 'inconclusive'
+            - 'result': 'resolved' | 'remains' | 'inconclusive' | 'new_regressions'
+            - 'criteria': list of {name, passed, detail} gate checks
+            - 'newRegressions': cases passing in the reference version that now fail
             - 'status': alias for result
             - 'newStatus': updated finding status ('verified_fixed' | 'still_failing' | 'inconclusive')
             - 'metrics': supporting metrics dict
@@ -69,14 +102,47 @@ def verify_fix(
                 "fixVersion": {"versionId": target_fix, "passRate": fix_rate, "totalRuns": fix_runs},
             },
             "reason": reason,
+            "criteria": [{"name": "min_runs", "passed": False, "detail": reason}],
+            "newRegressions": [],
+        }
+
+    # Flakiness gate: an unstable fix version cannot prove anything either way.
+    flakiness = flaky_report(db, project_id, target_fix)
+    fix_flakiness = flakiness.get("flakinessRate")
+    if fix_flakiness is not None and fix_flakiness > MAX_FIX_FLAKINESS:
+        db["findings"].update_many(
+            {"projectId": project_id, "versionId": bad_version_id},
+            {"$set": {"status": "inconclusive"}},
+        )
+        return {
+            "result": "inconclusive",
+            "status": "inconclusive",
+            "newStatus": "inconclusive",
+            "metrics": {
+                "badVersion": {"versionId": bad_version_id, "passRate": bad_rate, "totalRuns": bad_runs},
+                "fixVersion": {"versionId": target_fix, "passRate": fix_rate, "totalRuns": fix_runs},
+                "fixFlakiness": fix_flakiness,
+                "flakyCases": [c["caseId"] for c in flakiness["flakyCases"]],
+            },
+            "reason": (
+                f"fix version is too flaky to verify: {fix_flakiness:.0%} of repeated cases "
+                f"alternate between pass and fail (maximum {MAX_FIX_FLAKINESS:.0%})."
+            ),
+            "criteria": [
+                {"name": "min_runs", "passed": True, "detail": f"bad {bad_runs} runs, fix {fix_runs} runs (minimum {min_runs})"},
+                {"name": "fix_stable", "passed": False, "detail": f"fix flakiness {fix_flakiness:.0%} (maximum {MAX_FIX_FLAKINESS:.0%})"},
+            ],
+            "newRegressions": [],
         }
 
     # 2. Pass Rate Check
     base_rate = None
+    base_runs = None
     pass_rate_recovered = False
     if baseline_version_id:
         base_stats = stats_map.get(baseline_version_id, {"runs": 0, "passRate": 0.0})
         base_rate = base_stats["passRate"]
+        base_runs = base_stats["runs"]
         # within 0.05 of baseline
         pass_rate_recovered = (base_rate - fix_rate) <= 0.05
     else:
@@ -110,10 +176,55 @@ def verify_fix(
 
     fp_drop_ratio = round(fp_drop_ratio, 4)
 
+    reference_version_id = baseline_version_id or bad_version_id
+    new_regressions = find_new_regressions(db, project_id, reference_version_id, target_fix)
+
+    criteria = [
+        {
+            "name": "pass_rate_recovered",
+            "passed": pass_rate_recovered,
+            "detail": (
+                f"fix {fix_rate:.2%} vs baseline {base_rate:.2%} (must be within 5 points)"
+                if baseline_version_id
+                else f"fix {fix_rate:.2%} vs bad {bad_rate:.2%} (must improve by 30 points)"
+            ),
+        },
+        {
+            "name": "top_failures_cleared",
+            "passed": fp_drop_ratio >= 0.80,
+            "detail": f"top failure fingerprints dropped by {fp_drop_ratio:.1%} (must be at least 80%)",
+        },
+        {
+            "name": "no_new_regressions",
+            "passed": not new_regressions,
+            "detail": (
+                f"{len(new_regressions)} case(s) passing in {reference_version_id} now fail in {target_fix}"
+                if new_regressions
+                else f"no case passing in {reference_version_id} fails in {target_fix}"
+            ),
+        },
+        {
+            "name": "fix_stable",
+            "passed": True,
+            "detail": (
+                f"fix flakiness {fix_flakiness:.0%} (maximum {MAX_FIX_FLAKINESS:.0%})"
+                if fix_flakiness is not None
+                else "flakiness not computable: no repeated attempts"
+            ),
+        },
+    ]
+
     # 4. Verdict Logic
     if pass_rate_recovered and fp_drop_ratio >= 0.80:
-        result = "resolved"
-        reason = f"Pass rate recovered ({fix_rate:.2%}) and top failure fingerprints dropped by {fp_drop_ratio:.1%}."
+        if new_regressions:
+            result = "new_regressions"
+            reason = (
+                f"The original failures were cleared, but {len(new_regressions)} case(s) that passed in "
+                f"{reference_version_id} now fail: {', '.join(r['caseId'] for r in new_regressions)}."
+            )
+        else:
+            result = "resolved"
+            reason = f"Pass rate recovered ({fix_rate:.2%}) and top failure fingerprints dropped by {fp_drop_ratio:.1%}."
     elif improvement < 0.10 or fp_drop_ratio < 0.30:
         result = "remains"
         reason = f"Pass rate improvement ({improvement:.2%}) or failure reduction ({fp_drop_ratio:.1%}) insufficient."
@@ -122,12 +233,7 @@ def verify_fix(
         reason = "Pass rate and error reductions did not reach the threshold for full resolution."
 
     # 5. Database Update
-    status_map = {
-        "resolved": "verified_fixed",
-        "remains": "still_failing",
-        "inconclusive": "inconclusive",
-    }
-    new_finding_status = status_map[result]
+    new_finding_status = STATUS_MAP[result]
 
     updated_findings = db["findings"].update_many(
         {"projectId": project_id, "versionId": bad_version_id},
@@ -145,12 +251,16 @@ def verify_fix(
             "baselineVersion": {
                 "versionId": baseline_version_id,
                 "passRate": base_rate,
+                "totalRuns": base_runs,
             } if baseline_version_id else None,
             "improvement": improvement,
             "topFingerprints": top_fingerprints,
             "badTopFailuresCount": top_bad_count,
             "fixedTopFailuresCount": fixed_top_count,
             "fingerprintDropRatio": fp_drop_ratio,
+            "fixFlakiness": fix_flakiness,
         },
+        "criteria": criteria,
+        "newRegressions": new_regressions,
         "reason": reason,
     }
