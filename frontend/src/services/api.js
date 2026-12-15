@@ -47,6 +47,8 @@ export const DEMO_DATA = {
     newlyRegressedPct: 6.0,
     persistedNoiseFails: 44,
     persistedNoisePct: 22.0,
+    totalCases: 200,
+    persistedFailures: 44,
   },
   cohort: {
     baseline: 'v1.4.0',
@@ -57,6 +59,14 @@ export const DEMO_DATA = {
     stableCases: 144,
     baselineOnlyFailures: 8,
     candidateOnlyFailures: 12,
+    baselinePasses: 192,
+    baselineRuns: 200,
+    baselinePassRate: 96.0,
+    baselineP50: 840,
+    candidatePasses: 144,
+    candidateRuns: 200,
+    candidatePassRate: 72.0,
+    candidateP50: 1120,
   },
   failurePatterns: [
     {
