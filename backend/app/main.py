@@ -979,8 +979,8 @@ def _execute_and_persist(db, project_id: str, runner_version: str) -> Dict[str, 
     """
     evaluation_id = uuid4().hex[:12]
     # Evaluate in memory first; no DB changes until execution finishes.
-    result = evaluate_version(version_id=runner_version, project_id=project_id)
     now = datetime.now(timezone.utc)
+    result = evaluate_version(version_id=runner_version, project_id=project_id, base_time=now)
     run_docs = []
     event_docs = []
     run_id_map = {}

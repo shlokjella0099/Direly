@@ -32,6 +32,8 @@ def test_evaluate_and_save_persists_under_canonical_ids(api_db):
     assert body["runsInserted"] == 60
     assert api_db["runs"].count_documents({"projectId": "orderbot", "versionId": "C"}) == before + 60
     assert api_db["runs"].count_documents({"projectId": "order-support-service"}) == 0
+    newest = client.get("/api/history", params={"version_id": "C", "limit": 60}).json()["runs"]
+    assert {run["evaluationId"] for run in newest} == {body["evaluationId"]}
     assert api_db["events"].count_documents({"versionId": "C", "runId": {"$regex": f"^run_{body['evaluationId']}_"}}) == body["eventsInserted"]
 
 
