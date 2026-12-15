@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CheckCircle2, XCircle, ShieldCheck, Play, AlertTriangle } from 'lucide-react';
 
-import { verifyFix } from '../services/api';
+import { DEFAULT_PROJECT_ID, verifyFix } from '../services/api';
 
 const VERDICTS = {
   resolved: { label: 'FIX VERIFIED', tone: 'text-emerald-300 border-emerald-700 bg-emerald-950/40' },
@@ -16,9 +16,16 @@ export default function VerificationGatekeeper({ projectId, versions, isLiveApi 
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
   const [running, setRunning] = useState(false);
+  // The backend can only execute the bundled demo agent, so other projects cannot be verified here.
+  const canExecute = isLiveApi && projectId === DEFAULT_PROJECT_ID;
+
+  useEffect(() => {
+    setResult(null);
+    setError('');
+  }, [projectId]);
 
   const run = async () => {
-    if (running) return;
+    if (running || !canExecute) return;
     setRunning(true);
     setError('');
     const response = await verifyFix({
@@ -56,7 +63,7 @@ export default function VerificationGatekeeper({ projectId, versions, isLiveApi 
         <button
           type="button"
           onClick={run}
-          disabled={running || !isLiveApi}
+          disabled={running || !canExecute}
           className="flex items-center gap-2 rounded-md bg-purple-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-purple-500 disabled:opacity-50"
         >
           <Play className="h-3.5 w-3.5 fill-current" />
@@ -66,6 +73,11 @@ export default function VerificationGatekeeper({ projectId, versions, isLiveApi 
 
       {!isLiveApi && (
         <p className="mt-3 text-xs text-amber-300">Switch to Live Backend API to run a real verification.</p>
+      )}
+      {isLiveApi && projectId !== DEFAULT_PROJECT_ID && (
+        <p className="mt-3 text-xs text-amber-300">
+          Executed verification is only available for the {DEFAULT_PROJECT_ID} demo agent; project {projectId} is not run here.
+        </p>
       )}
 
       {error && (
@@ -120,7 +132,7 @@ export default function VerificationGatekeeper({ projectId, versions, isLiveApi 
           )}
 
           <p className="text-[11px] text-slate-500">
-            Verification {result.verificationId}
+            Project {result.projectId} · Verification {result.verificationId}
             {result.execution ? ` · ${result.execution.runsInserted} fix runs executed and saved (evaluation ${result.execution.evaluationId})` : ''}
           </p>
         </div>
