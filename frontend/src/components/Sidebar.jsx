@@ -13,6 +13,8 @@ export default function Sidebar({
   onSelectSection,
   isLiveApi,
   onToggleApiMode,
+  projectName = 'Order Support Agent',
+  runSummary = '200 evaluation cases',
 }) {
   const navItems = [
     { id: 'overview', label: '1. Detect Regression', icon: BarChart3 },
@@ -75,11 +77,11 @@ export default function Sidebar({
             Active Agent
           </span>
           <div className="flex items-center justify-between text-xs font-semibold text-slate-200">
-            <span>Order Support Agent</span>
+            <span>{projectName}</span>
             <span className="w-2 h-2 rounded-full bg-emerald-400" />
           </div>
           <div className="text-[11px] text-slate-400 font-mono mt-0.5">
-            200 evaluation cases
+            {runSummary}
           </div>
         </div>
 
