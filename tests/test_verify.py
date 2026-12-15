@@ -122,6 +122,7 @@ def test_verify_fix_demo_passes_every_gate_criterion(test_db):
 
     assert res["result"] == "resolved"
     assert res["newRegressions"] == []
+    assert res["metrics"]["baselineVersion"]["totalRuns"] == 60
     assert {c["name"]: c["passed"] for c in res["criteria"]} == {
         "pass_rate_recovered": True,
         "top_failures_cleared": True,
