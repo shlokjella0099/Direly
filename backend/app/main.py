@@ -990,8 +990,8 @@ def _execute_and_persist(db, project_id: str, runner_version: str) -> Dict[str, 
         new_id = f"run_{evaluation_id}_{original.get('caseId')}_att{original.get('attempt')}"
         run_id_map[old_id] = new_id
         run_doc = dict(original)
-        run_doc.pop("runId", None)
         run_doc["_id"] = new_id
+        run_doc["runId"] = new_id
         run_doc["projectId"] = project_id
         run_doc["versionId"] = runner_version
         run_doc["evaluationId"] = evaluation_id
