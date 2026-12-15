@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
@@ -1023,6 +1023,14 @@ def _execute_and_persist(db, project_id: str, runner_version: str) -> Dict[str, 
     # Evaluate in memory first; no DB changes until execution finishes.
     now = datetime.now(timezone.utc)
     result = evaluate_version(version_id=runner_version, project_id=project_id, base_time=now)
+    # The runner spaces attempts seconds apart in synthetic time; compress the batch to
+    # millisecond spacing ending at `now` so consecutive evaluations never interleave.
+    run_count = len(result.runs)
+    time_shift = {}
+    for index, original in enumerate(result.runs):
+        if isinstance(original.get("startedAt"), datetime):
+            target = now - timedelta(milliseconds=run_count - 1 - index)
+            time_shift[original.get("_id") or original.get("runId")] = original["startedAt"] - target
     run_docs = []
     event_docs = []
     run_id_map = {}
@@ -1041,11 +1049,14 @@ def _execute_and_persist(db, project_id: str, runner_version: str) -> Dict[str, 
         run_doc["latencyMs"] = int(run_doc.get("latencyMs") or 0)
         if not isinstance(run_doc.get("startedAt"), datetime):
             run_doc["startedAt"] = now
+        elif old_id in time_shift:
+            run_doc["startedAt"] = run_doc["startedAt"] - time_shift[old_id]
         run_docs.append(run_doc)
 
     for original_event in result.events:
         event = dict(original_event)
-        new_run_id = run_id_map.get(event.get("runId"))
+        old_run_id = event.get("runId")
+        new_run_id = run_id_map.get(old_run_id)
         if not new_run_id:
             continue
         seq = int(event.get("seq") or 1)
@@ -1056,6 +1067,8 @@ def _execute_and_persist(db, project_id: str, runner_version: str) -> Dict[str, 
         event["seq"] = seq
         if not isinstance(event.get("ts"), datetime):
             event["ts"] = now
+        elif old_run_id in time_shift:
+            event["ts"] = event["ts"] - time_shift[old_run_id]
         event_docs.append(event)
 
     inserted_runs = 0
