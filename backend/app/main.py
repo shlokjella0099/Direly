@@ -1023,14 +1023,36 @@ def _execute_and_persist(db, project_id: str, runner_version: str) -> Dict[str, 
     # Evaluate in memory first; no DB changes until execution finishes.
     now = datetime.now(timezone.utc)
     result = evaluate_version(version_id=runner_version, project_id=project_id, base_time=now)
-    # The runner spaces attempts seconds apart in synthetic time; compress the batch to
-    # millisecond spacing ending at `now` so consecutive evaluations never interleave.
-    run_count = len(result.runs)
+    # The runner spaces attempts seconds apart in synthetic time. Lay the attempts back to back,
+    # each lasting as long as its own events, ending at `now` (or just after the previous
+    # evaluation's last event) so attempts and evaluations never interleave by timestamp.
+    last_event_ts = {}
+    for event in result.events:
+        if isinstance(event.get("ts"), datetime):
+            run_key = event.get("runId")
+            last_event_ts[run_key] = max(event["ts"], last_event_ts.get(run_key, event["ts"]))
+    durations = []
+    for original in result.runs:
+        run_key = original.get("_id") or original.get("runId")
+        start = original.get("startedAt")
+        if not isinstance(start, datetime):
+            continue
+        duration = max(last_event_ts.get(run_key, start) - start, timedelta(0)) + timedelta(milliseconds=1)
+        durations.append((run_key, start, duration))
+    batch_start = now - sum((d for _, _, d in durations), timedelta(0))
+    previous = db["events"].find_one(
+        {"projectId": project_id, "versionId": runner_version}, sort=[("ts", -1)]
+    )
+    previous_ts = previous.get("ts") if previous else None
+    if isinstance(previous_ts, datetime):
+        if previous_ts.tzinfo is None:
+            previous_ts = previous_ts.replace(tzinfo=timezone.utc)
+        batch_start = max(batch_start, previous_ts + timedelta(milliseconds=1))
     time_shift = {}
-    for index, original in enumerate(result.runs):
-        if isinstance(original.get("startedAt"), datetime):
-            target = now - timedelta(milliseconds=run_count - 1 - index)
-            time_shift[original.get("_id") or original.get("runId")] = original["startedAt"] - target
+    cursor = batch_start
+    for run_key, start, duration in durations:
+        time_shift[run_key] = start - cursor
+        cursor += duration
     run_docs = []
     event_docs = []
     run_id_map = {}
