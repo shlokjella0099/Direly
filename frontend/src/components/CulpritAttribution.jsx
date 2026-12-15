@@ -27,12 +27,16 @@ export default function CulpritAttribution({
     data.evidenceIds ||
     [];
 
-  // Live findings store confidence as a label (high/medium/low) and the numeric score separately.
+  // Live findings store confidence as a label (high/medium/low) and the ranking score separately.
   const numericConfidence = Number(culprit.confidence);
-  const confidence = Number.isFinite(numericConfidence) ? numericConfidence : Number(culprit.score ?? 0);
-  const confidencePercent = Math.round(
-    confidence <= 1 ? confidence * 100 : confidence
-  );
+  const hasNumericConfidence = culprit.confidence != null && Number.isFinite(numericConfidence);
+  const toPercent = (value) => Math.round(value <= 1 ? value * 100 : value);
+  const confidenceDisplay = hasNumericConfidence
+    ? `${toPercent(numericConfidence)}%`
+    : String(culprit.confidence || 'unknown').toUpperCase();
+  const scoreNote = culprit.score != null && Number.isFinite(Number(culprit.score))
+    ? `Ranking score ${toPercent(Number(culprit.score))}%`
+    : 'Confidence reported by the stored finding';
 
   const headline =
     plainEnglish.headline ||
@@ -103,10 +107,10 @@ export default function CulpritAttribution({
               Culprit confidence
             </p>
             <p className="mt-2 text-2xl font-semibold text-white">
-              {confidencePercent}%
+              {confidenceDisplay}
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              Confidence reported by the stored finding
+              {scoreNote}
             </p>
           </div>
 
