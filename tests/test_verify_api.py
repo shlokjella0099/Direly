@@ -66,3 +66,18 @@ def test_verify_unknown_fix_version_is_rejected_without_writes(api_db):
     assert response.status_code == 404
     assert api_db["runs"].count_documents({}) == runs_before
     assert api_db["verifications"].count_documents({}) == 0
+
+
+def test_flaky_endpoint_reports_seeded_flaky_case(api_db):
+    response = client.get("/api/flaky", params={"version_id": "A"})
+    assert response.status_code == 200, response.text
+    assert "c03" in [c["caseId"] for c in response.json()["flakyCases"]]
+
+
+def test_blast_radius_endpoint(api_db):
+    response = client.get("/api/blast-radius", params={"target": "get_order", "version_id": "B"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["impactRate"] > 0
+    assert client.get("/api/blast-radius", params={"target": "get_order", "project_id": "missing"}).status_code == 404

@@ -18,6 +18,8 @@ from backend.app.analysis.stats import (
     failure_counts_by_fingerprint,
     success_rate_by_version,
 )
+from backend.app.analysis.blast import blast_radius
+from backend.app.analysis.flaky import flaky_report
 from backend.app.analysis.verify import verify_fix
 from backend.app.db import get_client, get_db
 from runner.evaluator import evaluate_version, replay_version
@@ -751,6 +753,46 @@ def events(
     finally:
         if client is not None:
             client.close()
+
+
+@app.get("/api/flaky")
+def flaky(
+    version_id: str = Query(...),
+    project_id: str = Query(DEMO_PROJECT_ID),
+):
+    """Cases whose outcome alternates across repeated attempts of one version."""
+    client = None
+    try:
+        client = get_client()
+        db = get_db(client)
+        return {"success": True, "source": "mongodb", **flaky_report(db, project_id, version_id)}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Flaky analysis unavailable. Check the database connection and API logs.") from exc
+    finally:
+        if client is not None:
+            client.close()
+
+
+@app.get("/api/blast-radius")
+def blast(
+    target: str = Query(..., description="Tool or component that changed or broke"),
+    version_id: Optional[str] = Query(None),
+    project_id: str = Query(DEMO_PROJECT_ID),
+):
+    """Declared dependents of a tool from the project's dependencyMap, plus observed damage."""
+    client = None
+    try:
+        client = get_client()
+        db = get_db(client)
+        report = blast_radius(db, project_id, target, version_id=version_id)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Blast-radius analysis unavailable. Check the database connection and API logs.") from exc
+    finally:
+        if client is not None:
+            client.close()
+    if report["status"] == "project_not_found":
+        raise HTTPException(status_code=404, detail=f"Project '{project_id}' was not found.")
+    return {"success": True, "source": "mongodb", **_json_safe(report)}
 
 
 @app.get("/api/history")
