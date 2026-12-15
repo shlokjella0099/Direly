@@ -389,6 +389,19 @@ function ReplayResultPanel({ result }) {
   );
 }
 
+// Re-uploading a file keeps the old GridFS copy; staging rejects duplicate
+// names, so only the newest upload of each filename is executed.
+function latestFileIds(files) {
+  const newest = new Map();
+  for (const file of files) {
+    const current = newest.get(file.filename);
+    if (!current || String(file.uploadedAt) > String(current.uploadedAt)) {
+      newest.set(file.filename, file);
+    }
+  }
+  return [...newest.values()].map((file) => file.id);
+}
+
 export default function App() {
   const [activeSection, setActiveSection] = useState('overview');
 
@@ -603,7 +616,7 @@ export default function App() {
 
     try {
       const result = await executeProject(selectedProjectId, {
-        fileIds: projectFiles.map((file) => file.id),
+        fileIds: latestFileIds(projectFiles),
         testcaseIds: testCases.map((testCase) => testCase._id),
       });
       setExecutionResult(result);
