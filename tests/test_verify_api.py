@@ -1,5 +1,6 @@
 """API tests for the unified execute -> persist -> verify pipeline against a real database."""
 
+from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -80,3 +81,14 @@ def test_verify_accepts_legacy_version_aliases(api_db):
     body = response.json()
     assert (body["badVersionId"], body["fixVersionId"], body["baselineVersionId"]) == ("B", "C", "A")
     assert body["result"] == "resolved"
+
+
+def test_back_to_back_evaluations_do_not_interleave_in_history(api_db):
+    first = client.post("/api/evaluate-and-save", json={"versionId": "C"}).json()
+    second = client.post("/api/evaluate-and-save", json={"versionId": "C"}).json()
+    newest = client.get("/api/history", params={"version_id": "C", "limit": 60}).json()["runs"]
+    assert first["evaluationId"] != second["evaluationId"]
+    assert {run["evaluationId"] for run in newest} == {second["evaluationId"]}
+    latest = max(r["startedAt"] for r in api_db.runs.find({"versionId": "C"}))
+    latest = latest.replace(tzinfo=timezone.utc) if latest.tzinfo is None else latest
+    assert latest <= datetime.now(timezone.utc)
