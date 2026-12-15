@@ -432,6 +432,7 @@ export default function App() {
 
   const [data, setData] = useState(DEMO_DATA);
   const [isLiveApi, setIsLiveApi] = useState(true);
+  const showingStoredData = isLiveApi && data !== DEMO_DATA;
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isReplaying, setIsReplaying] = useState(false);
   const [liveError, setLiveError] = useState('');
@@ -760,8 +761,8 @@ export default function App() {
         projectName={data.project?.name}
         baselineLabel={data.versions?.baseline}
         candidateLabel={data.versions?.candidate}
-        runLabel={isLiveApi ? 'Stored runs' : `Run ${data.runMeta?.runId || ''}`.trim()}
-        caseSummary={`${(isLiveApi ? data.cohort?.totalCases : data.runMeta?.totalCases) ?? 0} cases`}
+        runLabel={showingStoredData ? 'Stored runs' : `Run ${data.runMeta?.runId || ''}`.trim()}
+        caseSummary={`${(showingStoredData ? data.cohort?.totalCases : data.runMeta?.totalCases) ?? 0} cases`}
       />
 
       <div className="flex-1 flex overflow-hidden">
@@ -770,8 +771,8 @@ export default function App() {
           onSelectSection={setActiveSection}
           isLiveApi={isLiveApi}
           onToggleApiMode={handleToggleApiMode}
-          projectName={isLiveApi ? data.project?.name || 'OrderBot' : 'Demo sandbox'}
-          runSummary={isLiveApi ? `${data.metrics?.baselineTotal || 0} stored runs in ${LIVE_VERSIONS.baseline}` : 'Sample numbers'}
+          projectName={showingStoredData ? data.project?.name || 'OrderBot' : 'Demo sandbox'}
+          runSummary={showingStoredData ? `${data.metrics?.baselineTotal || 0} stored runs in ${LIVE_VERSIONS.baseline}` : 'Sample numbers'}
         />
 
         <main className="flex-1 overflow-y-auto px-6 py-6 max-w-6xl">
