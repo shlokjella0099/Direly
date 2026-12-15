@@ -757,6 +757,11 @@ export default function App() {
         onReplay={handleReplay}
         isRefreshing={isRefreshing || historyLoading}
         isReplaying={isReplaying}
+        projectName={data.project?.name}
+        baselineLabel={data.versions?.baseline}
+        candidateLabel={data.versions?.candidate}
+        runLabel={isLiveApi ? 'Stored runs' : `Run ${data.runMeta?.runId || ''}`.trim()}
+        caseSummary={`${(isLiveApi ? data.cohort?.totalCases : data.runMeta?.totalCases) ?? 0} cases`}
       />
 
       <div className="flex-1 flex overflow-hidden">

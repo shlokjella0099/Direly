@@ -1,66 +1,68 @@
 import React from 'react';
 import { Info } from 'lucide-react';
 
-export default function CohortMatrix({ cohort }) {
+const pct = (part, total) => (total ? (part / total) * 100 : 0);
+const fmtPct = (value) => `${value.toFixed(1)}%`;
+const fmtMs = (value) => (typeof value === 'number' ? `${Math.round(value).toLocaleString()}ms` : '—');
+
+export default function CohortMatrix({ cohort = {} }) {
+  const total = cohort.totalCases ?? 0;
+  const regressed = cohort.regressedCases ?? 0;
+  const recovered = cohort.recoveredCases ?? 0;
+  const stable = cohort.stableCases ?? 0;
+  const persisted = cohort.persistedFailures ?? Math.max(total - stable - regressed - recovered, 0);
+  const passingCandidate = stable + recovered;
+
+  const segments = [
+    { label: 'Passing on candidate', count: passingCandidate, bar: 'bg-emerald-400/90', dot: 'bg-emerald-400' },
+    { label: 'Newly regressed', count: regressed, bar: 'bg-rose-500', dot: 'bg-rose-500' },
+    { label: 'Failing on both', count: persisted, bar: 'bg-slate-600/70', dot: 'bg-slate-500' },
+  ];
+
+  const runSummary = (label, version, passes, runs, rate, p50) =>
+    runs ? (
+      <span className="text-slate-400">
+        {label} {version}: <span className="font-semibold text-slate-200">{passes}/{runs} runs passed ({fmtPct(rate ?? pct(passes, runs))})</span> • P50: {fmtMs(p50)}
+      </span>
+    ) : null;
+
   return (
     <div className="bg-[#0e1422] border border-[#1e283d] rounded-lg p-3.5 space-y-3">
-      {/* Top Details Header */}
       <div className="text-[11px] font-mono text-slate-300 flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="font-bold text-white uppercase tracking-wider font-sans">Cohort Comparison Matrix</span>
         <span className="text-slate-600">|</span>
-        <span className="text-slate-400">
-          Baseline v1.4.0: <span className="text-emerald-400 font-semibold">192 Passed (96.0%)</span> • 8 Baseline Fails (4.0%) • P50: 840ms
+        {runSummary('Baseline', cohort.baseline, cohort.baselinePasses, cohort.baselineRuns, cohort.baselinePassRate, cohort.baselineP50)}
+        {runSummary('Candidate', cohort.candidate, cohort.candidatePasses, cohort.candidateRuns, cohort.candidatePassRate, cohort.candidateP50)}
+        <span className="text-slate-500">
+          {total} cases: {regressed} newly regressed • {persisted} failing on both • {recovered} recovered
         </span>
-        <span className="text-slate-600">|</span>
-        <span className="text-slate-400">
-          Candidate v1.5.0: <span className="text-amber-400 font-semibold">144 Passed (72.0%)</span> • <span className="text-rose-400 font-semibold">12 Regressed (6.0%)</span> • 44 Persisted Failures (22.0%) • P50: 1,120ms
-        </span>
-        <span className="text-slate-600">|</span>
-        <span className="text-slate-500">Total Evaluation Size: 200 Runs</span>
       </div>
 
-      {/* Stacked Progress Bar */}
       <div className="w-full h-3 rounded-full bg-[#172033] overflow-hidden flex shadow-inner">
-        {/* Passed Candidate (72%) */}
-        <div
-          className="h-full bg-emerald-400/90 transition-all duration-500"
-          style={{ width: '72%' }}
-          title="Passed Candidate: 144 runs (72%)"
-        />
-        {/* Newly Regressed (6%) */}
-        <div
-          className="h-full bg-rose-500 transition-all duration-500"
-          style={{ width: '6%' }}
-          title="Newly Regressed: 12 runs (6%)"
-        />
-        {/* Persistent Baseline Noise (22%) */}
-        <div
-          className="h-full bg-slate-600/70 transition-all duration-500"
-          style={{ width: '22%' }}
-          title="Persistent Baseline Noise: 44 runs (22%)"
-        />
+        {segments.map((segment) => (
+          <div
+            key={segment.label}
+            className={`h-full ${segment.bar} transition-all duration-500`}
+            style={{ width: `${pct(segment.count, total)}%` }}
+            title={`${segment.label}: ${segment.count} cases (${fmtPct(pct(segment.count, total))})`}
+          />
+        ))}
       </div>
 
-      {/* Legend & Note */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between text-[11px] text-slate-400 gap-2 pt-1">
         <div className="flex items-center gap-4 flex-wrap">
-          <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-            <span className="text-slate-300">Passed Candidate (72%)</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-rose-500"></span>
-            <span className="text-slate-300">Newly Regressed (6%)</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-slate-500"></span>
-            <span className="text-slate-300">Persistent Baseline Noise (22%)</span>
-          </div>
+          {segments.map((segment) => (
+            <div key={segment.label} className="flex items-center gap-1.5">
+              <span className={`w-2 h-2 rounded-full ${segment.dot}`}></span>
+              <span className="text-slate-300">
+                {segment.label} ({segment.count}, {fmtPct(pct(segment.count, total))})
+              </span>
+            </div>
+          ))}
         </div>
-
-        <div className="flex items-center gap-1.5 text-emerald-400/90 text-[11px]">
+        <div className="flex items-center gap-1.5 text-slate-400 text-[11px]">
           <Info className="w-3.5 h-3.5 shrink-0" />
-          <span>±0.0pp drift in existing 8 baseline test failures; regression is strictly concentrated in new tool-calling errors.</span>
+          <span>A case counts as failing if any of its attempts failed.</span>
         </div>
       </div>
     </div>

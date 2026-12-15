@@ -137,10 +137,12 @@ def verify_fix(
 
     # 2. Pass Rate Check
     base_rate = None
+    base_runs = None
     pass_rate_recovered = False
     if baseline_version_id:
         base_stats = stats_map.get(baseline_version_id, {"runs": 0, "passRate": 0.0})
         base_rate = base_stats["passRate"]
+        base_runs = base_stats["runs"]
         # within 0.05 of baseline
         pass_rate_recovered = (base_rate - fix_rate) <= 0.05
     else:
@@ -249,6 +251,7 @@ def verify_fix(
             "baselineVersion": {
                 "versionId": baseline_version_id,
                 "passRate": base_rate,
+                "totalRuns": base_runs,
             } if baseline_version_id else None,
             "improvement": improvement,
             "topFingerprints": top_fingerprints,

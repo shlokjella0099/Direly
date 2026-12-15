@@ -27,7 +27,9 @@ export default function CulpritAttribution({
     data.evidenceIds ||
     [];
 
-  const confidence = Number(culprit.confidence ?? 0);
+  // Live findings store confidence as a label (high/medium/low) and the numeric score separately.
+  const numericConfidence = Number(culprit.confidence);
+  const confidence = Number.isFinite(numericConfidence) ? numericConfidence : Number(culprit.score ?? 0);
   const confidencePercent = Math.round(
     confidence <= 1 ? confidence * 100 : confidence
   );
