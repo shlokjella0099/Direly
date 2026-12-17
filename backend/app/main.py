@@ -1,4 +1,6 @@
 from datetime import datetime, timedelta, timezone
+import logging
+import time
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
@@ -14,6 +16,14 @@ from backend.app.analysis.compare import (
     diff_tools,
 )
 from backend.app.analysis.event_store import compute_event_id, insert_events_safe
+from backend.app.analysis.custom_execution import (
+    bounded_payload,
+    execution_error_type,
+    mismatch_signature,
+    next_custom_attempt,
+    resolve_custom_version,
+    text_diagnostic,
+)
 from backend.app.analysis.stats import (
     failure_counts_by_fingerprint,
     success_rate_by_version,
@@ -39,6 +49,8 @@ app = FastAPI(
     description="AI agent regression detection and diagnosis",
     version="0.2.0",
 )
+
+logger = logging.getLogger(__name__)
 
 app.add_middleware(
     CORSMiddleware,
@@ -565,9 +577,41 @@ def execute_project(
             request.fileIds,
         )
 
+        try:
+            version = resolve_custom_version(db, project_id, staging_dir)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "message": "Custom version snapshot could not be persisted; no tests were executed.",
+                    "persistence": {
+                        "versionPersisted": False,
+                        "runsPersisted": 0,
+                        "eventsInserted": 0,
+                        "complete": False,
+                        "partial": False,
+                        "errors": [{"stage": "version", "reason": str(exc)[:500]}],
+                    },
+                },
+            ) from exc
+
+        evaluation_id = str(uuid4())
+        persistence_errors = []
+        rejected_events = []
+        runs_persisted = 0
+        events_inserted = 0
+        duplicate_events = 0
+
         results = []
 
         for testcase in testcases:
+            run_id = str(uuid4())
+            case_id = str(testcase["_id"])
+            started_at = datetime.now(timezone.utc)
+            monotonic_start = time.monotonic()
+            failed_checks = []
+            error_message = None
+            error_type = None
             try:
                 execution = execute_python_project(
                     staging_dir,
@@ -579,6 +623,18 @@ def execute_project(
                     and execution.get("output") == testcase.get("expectedOutput")
                 )
 
+                if execution.get("success") is not True:
+                    failed_checks.append("execution_error")
+                    error_message = str(execution.get("error") or "Project execution reported failure.")
+                    error_type = execution_error_type(error_message)
+                elif not passed:
+                    failed_checks.append("output_mismatch")
+                    signature = mismatch_signature(
+                        testcase.get("expectedOutput"), execution.get("output")
+                    )
+                    error_message = f"Output mismatch (signature: {signature})."
+                    error_type = "output_mismatch"
+
                 results.append({
                     "testcaseId": testcase["_id"],
                     "name": testcase.get("name", ""),
@@ -587,11 +643,21 @@ def execute_project(
                     "actualOutput": execution.get("output"),
                     "stdout": execution.get("stdout", ""),
                     "stderr": execution.get("stderr", ""),
-                    "error": execution.get("error"),
+                    "error": error_message or execution.get("error"),
                     "latencyMs": execution.get("latencyMs"),
                 })
 
             except ExecutionError as exc:
+                passed = False
+                failed_checks.append("execution_error")
+                error_message = str(exc)
+                error_type = execution_error_type(error_message)
+                execution = {
+                    "output": None,
+                    "stdout": "",
+                    "stderr": "",
+                    "error": error_message,
+                }
                 results.append({
                     "testcaseId": testcase["_id"],
                     "name": testcase.get("name", ""),
@@ -601,12 +667,149 @@ def execute_project(
                     "stdout": "",
                     "stderr": "",
                     "error": str(exc),
-                    "latencyMs": None,
+                    "latencyMs": round((time.monotonic() - monotonic_start) * 1000),
                 })
+            except Exception as exc:
+                logger.error(
+                    "Unexpected custom executor exception for project=%s testcase=%s type=%s details=%s",
+                    project_id,
+                    case_id,
+                    type(exc).__name__,
+                    bounded_payload(str(exc)),
+                )
+                passed = False
+                failed_checks.append("execution_error")
+                error_message = f"Unexpected executor exception ({type(exc).__name__}): {exc}"
+                error_type = execution_error_type(error_message)
+                execution = {
+                    "output": None,
+                    "stdout": "",
+                    "stderr": "",
+                    "error": error_message,
+                }
+                results.append({
+                    "testcaseId": testcase["_id"],
+                    "name": testcase.get("name", ""),
+                    "passed": False,
+                    "expectedOutput": testcase.get("expectedOutput"),
+                    "actualOutput": None,
+                    "stdout": "",
+                    "stderr": "",
+                    "error": error_message,
+                    "latencyMs": round((time.monotonic() - monotonic_start) * 1000),
+                })
+
+            latency_ms = execution.get("latencyMs")
+            if not isinstance(latency_ms, int) or latency_ms < 0:
+                latency_ms = round((time.monotonic() - monotonic_start) * 1000)
+            recorded_at = datetime.now(timezone.utc)
+            try:
+                attempt = next_custom_attempt(db, project_id, version["versionId"], case_id)
+                run_doc = {
+                    "_id": run_id,
+                    "runId": run_id,
+                    "projectId": project_id,
+                    "versionId": version["versionId"],
+                    "caseId": case_id,
+                    "attempt": attempt,
+                    "status": "pass" if passed else "fail",
+                    "failedChecks": failed_checks,
+                    "latencyMs": latency_ms,
+                    "startedAt": started_at,
+                    "recordedAt": recorded_at,
+                    "evaluationId": evaluation_id,
+                    "suiteVersion": "custom-execution-v1",
+                }
+                db["runs"].insert_one(run_doc)
+                runs_persisted += 1
+            except Exception as exc:
+                persistence_errors.append({
+                    "runId": run_id,
+                    "stage": "run",
+                    "reason": str(exc)[:500],
+                })
+                results[-1].update({"runId": run_id, "attempt": None, "persisted": False})
+                continue
+
+            evidence_events = [
+                {
+                    "runId": run_id,
+                    "projectId": project_id,
+                    "versionId": version["versionId"],
+                    "seq": 1,
+                    "type": "user_input",
+                    "ts": started_at,
+                    "payload": bounded_payload({"input": testcase.get("input", {})}),
+                },
+                {
+                    "runId": run_id,
+                    "projectId": project_id,
+                    "versionId": version["versionId"],
+                    "seq": 2,
+                    "type": "output",
+                    "ts": recorded_at,
+                    "payload": bounded_payload({
+                        "output": execution.get("output"),
+                        "stdout": text_diagnostic(execution.get("stdout", "")),
+                        "stderr": text_diagnostic(execution.get("stderr", "")),
+                        "success": bool(execution.get("success")),
+                    }),
+                },
+            ]
+            if error_message:
+                error_payload = {
+                    "message": error_message,
+                    "errorType": error_type or "execution_error",
+                }
+                if "output_mismatch" in failed_checks:
+                    error_payload.update({
+                        "expected": testcase.get("expectedOutput"),
+                        "actual": execution.get("output"),
+                    })
+                evidence_events.append({
+                    "runId": run_id,
+                    "projectId": project_id,
+                    "versionId": version["versionId"],
+                    "seq": 3,
+                    "type": "error",
+                    "ts": recorded_at,
+                    "payload": bounded_payload(error_payload),
+                })
+            for evidence_event in evidence_events:
+                evidence_event["eventId"] = compute_event_id(
+                    run_id, evidence_event["seq"], evidence_event["type"]
+                )
+            try:
+                event_result = insert_events_safe(db, evidence_events)
+                events_inserted += event_result["inserted"]
+                duplicate_events += event_result["duplicates"]
+                rejected_events.extend(
+                    [{"runId": run_id, **item} for item in event_result["rejected"]]
+                )
+            except Exception as exc:
+                persistence_errors.append({
+                    "runId": run_id,
+                    "stage": "events",
+                    "reason": str(exc)[:500],
+                })
+
+            results[-1].update({
+                "runId": run_id,
+                "attempt": attempt,
+                "versionId": version["versionId"],
+                "persisted": True,
+            })
 
         total = len(results)
         passed_count = sum(1 for result in results if result["passed"])
         failed_count = total - passed_count
+        expected_events = sum(3 if not result["passed"] else 2 for result in results if result.get("persisted"))
+        evidence_complete = (
+            runs_persisted == total
+            and events_inserted + duplicate_events == expected_events
+            and not rejected_events
+            and not persistence_errors
+        )
 
         return {
             "projectId": project_id,
@@ -615,6 +818,18 @@ def execute_project(
             "failed": failed_count,
             "passRate": round((passed_count / total) * 100, 2) if total else 0,
             "results": results,
+            "versionId": version["versionId"],
+            "persistence": {
+                "versionPersisted": version["persisted"],
+                "versionStatus": "created" if version["created"] else "reused",
+                "runsPersisted": runs_persisted,
+                "eventsInserted": events_inserted,
+                "duplicateEvents": duplicate_events,
+                "rejectedEvents": rejected_events,
+                "errors": persistence_errors,
+                "complete": evidence_complete,
+                "partial": not evidence_complete,
+            },
         }
 
     except HTTPException:
@@ -978,7 +1193,8 @@ def _execute_and_persist(db, project_id: str, runner_version: str) -> Dict[str, 
     """Run the local runner for one version and save its runs and events.
 
     Runs are stored under the same projectId/versionId the analysis reads, with
-    unique per-evaluation run IDs so repeated evaluations never collide.
+    unique per-evaluation run IDs and globally increasing case attempts so both
+    the unique attempt index and existing A/B/C replay history remain consistent.
     """
     evaluation_id = uuid4().hex[:12]
     # Evaluate in memory first; no DB changes until execution finishes.
@@ -1009,16 +1225,21 @@ def _execute_and_persist(db, project_id: str, runner_version: str) -> Dict[str, 
     run_docs = []
     event_docs = []
     run_id_map = {}
+    reserved_attempts = {}
 
     for original in result.runs:
         old_id = original.get("_id") or original.get("runId")
         new_id = f"run_{evaluation_id}_{original.get('caseId')}_att{original.get('attempt')}"
         run_id_map[old_id] = new_id
+        case_id = str(original.get("caseId"))
+        reserved_attempts[old_id] = next_custom_attempt(db, project_id, runner_version, case_id)
         run_doc = dict(original)
         run_doc["_id"] = new_id
         run_doc["runId"] = new_id
         run_doc["projectId"] = project_id
         run_doc["versionId"] = runner_version
+        run_doc["caseId"] = case_id
+        run_doc["attempt"] = reserved_attempts[old_id]
         run_doc["evaluationId"] = evaluation_id
         run_doc["recordedAt"] = now
         run_doc["status"] = "pass" if str(run_doc.get("status", "")).lower() in {"pass", "passed"} else "fail"

@@ -46,8 +46,11 @@ def pattern_matches_component(
     if component == "prompt":
         return pattern == "wrong_tool"
 
-    if component in ("model", "code"):
+    if component == "model":
         return pattern == "timeout"
+
+    if component == "code":
+        return pattern in ("timeout", "output_mismatch")
 
     return False
 

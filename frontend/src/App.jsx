@@ -619,6 +619,7 @@ export default function App() {
         testcaseIds: testCases.map((testCase) => testCase._id),
       });
       setExecutionResult(result);
+      await loadHistory();
     } catch (error) {
       setExecutionError(error.message || 'Project execution failed.');
     } finally {
@@ -631,17 +632,44 @@ export default function App() {
     setHistoryError('');
 
     try {
-      const responses = await Promise.all([
+      const [baseline, candidate, patch, allRuns] = await Promise.all([
         fetchHistory(selectedProjectId, LIVE_VERSIONS.baseline, 8),
         fetchHistory(selectedProjectId, LIVE_VERSIONS.candidate, 8),
         fetchHistory(selectedProjectId, LIVE_VERSIONS.patch, 8),
+        fetchHistory(selectedProjectId, undefined, 200),
       ]);
-      const failed = responses.find((response) => !response.isLive || !response.data?.success);
-      if (failed) {
-        throw new Error(failed.error || 'The history API did not return saved records.');
+      const versionResponses = [baseline, candidate, patch];
+      const failedResponses = [...versionResponses, allRuns].filter(
+        (item) => !item.isLive || !item.data?.success,
+      );
+      const builtInRuns = versionResponses.flatMap((item) =>
+        item.isLive && item.data?.success ? item.data.runs || [] : [],
+      );
+      const customRuns = allRuns.isLive && allRuns.data?.success
+        ? (allRuns.data.runs || []).filter((run) => String(run.versionId || '').startsWith('custom-'))
+        : [];
+      const uniqueRuns = new Map();
+      for (const run of [...builtInRuns, ...customRuns]) {
+        const key = run.runId || run._id || [
+          run.projectId,
+          run.versionId,
+          run.caseId,
+          run.attempt,
+          run.startedAt,
+        ].join(':');
+        uniqueRuns.set(key, run);
       }
-
-      setHistoryRuns(responses.flatMap((response) => response.data.runs || []));
+      const combinedRuns = [...uniqueRuns.values()].sort((left, right) => {
+        const leftTime = Date.parse(left.recordedAt || left.startedAt || '') || 0;
+        const rightTime = Date.parse(right.recordedAt || right.startedAt || '') || 0;
+        return rightTime - leftTime;
+      });
+      setHistoryRuns(combinedRuns);
+      setHistoryError(
+        failedResponses.length
+          ? `Some history requests failed: ${failedResponses.map((item) => item.error || 'history unavailable').join('; ')}`
+          : '',
+      );
       setHistoryUpdatedAt(new Date().toISOString());
     } catch (error) {
       setHistoryError(error.message || 'Could not load saved history.');
@@ -1049,6 +1077,37 @@ export default function App() {
                       <p className="text-xs text-slate-400">Failed</p>
                       <p className="mt-1 text-xl font-semibold text-red-300">{executionResult.failed}</p>
                     </div>
+                  </div>
+
+                  <div className={`rounded-lg border p-3 text-sm ${
+                    executionResult.persistence?.complete
+                      ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-200'
+                      : 'border-amber-500/30 bg-amber-500/5 text-amber-200'
+                  }`}>
+                    <p className="font-medium">
+                      Custom version: <span className="font-mono">{executionResult.versionId || 'Unavailable'}</span>
+                    </p>
+                    <p className="mt-1">
+                      Evidence {executionResult.persistence?.complete ? 'persisted' : 'incomplete'} ·{' '}
+                      {executionResult.persistence?.runsPersisted ?? 0} runs ·{' '}
+                      {executionResult.persistence?.eventsInserted ?? 0} events
+                      {executionResult.persistence?.duplicateEvents ? ` · ${executionResult.persistence.duplicateEvents} duplicate events` : ''}
+                    </p>
+                    {executionResult.persistence?.rejectedEvents?.length > 0 && (
+                      <p className="mt-1">{executionResult.persistence.rejectedEvents.length} evidence event(s) were rejected.</p>
+                    )}
+                    {executionResult.persistence?.errors?.map((error, index) => (
+                      <p key={`${error.runId}-${error.stage}-${index}`} className="mt-1">
+                        {error.stage} persistence failed for run {error.runId}: {error.reason}
+                      </p>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => { setActiveSection('history'); loadHistory(); }}
+                      className="mt-2 underline underline-offset-2"
+                    >
+                      View custom executions in run history
+                    </button>
                   </div>
 
                   <div className="space-y-2">

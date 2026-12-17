@@ -1,5 +1,6 @@
 import io
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -7,6 +8,7 @@ from runner.custom_executor.staging import (
     StagingError,
     _safe_filename,
     _validate_zip,
+    stage_project_files,
 )
 
 
@@ -55,3 +57,28 @@ def test_rejects_duplicate_zip_filenames():
 def test_rejects_oversized_zip_member():
     with pytest.raises(StagingError):
         _validate_zip(make_zip("large.py", b"x" * (10 * 1024 * 1024 + 1)))
+
+
+def test_rejects_file_changed_between_validation_and_write(monkeypatch):
+    """A same-size GridFS mutation between staging passes is detected by hash."""
+    class Cursor:
+        def limit(self, count):
+            return iter([SimpleNamespace(filename="main.py", length=8)])
+
+    class FakeBucket:
+        reads = 0
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def find(self, query):
+            return Cursor()
+
+        def open_download_stream(self, object_id):
+            self.reads += 1
+            return io.BytesIO(b"print(1)" if self.reads == 1 else b"print(2)")
+
+    monkeypatch.setattr("runner.custom_executor.staging.GridFSBucket", FakeBucket)
+
+    with pytest.raises(StagingError, match="contents changed"):
+        stage_project_files(object(), "project-one", ["0123456789abcdef01234567"])

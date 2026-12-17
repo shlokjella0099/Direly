@@ -1,6 +1,7 @@
 """Safe retrieval and staging of project files from MongoDB GridFS."""
 
 import io
+import hashlib
 import os
 import shutil
 import stat
@@ -146,6 +147,7 @@ def stage_project_files(
     staging_dir = Path(tempfile.mkdtemp(prefix="direly-stage-"))
     os.chmod(staging_dir, 0o755)
     written_names = set()
+    validated_hashes = {}
     total_size = 0
     written_count = 0
 
@@ -192,6 +194,7 @@ def stage_project_files(
                     raise StagingError("Project exceeds the 20 MB staging limit.")
 
                 written_names.add(name)
+                validated_hashes[name] = hashlib.sha256(data).hexdigest()
 
         # Retrieve and validate files again before writing.
         written_again = set()
@@ -235,7 +238,12 @@ def stage_project_files(
                     raise StagingError("Project exceeds staging limits.")
 
                 written_again.add(name)
+                if validated_hashes.get(name) != hashlib.sha256(data).hexdigest():
+                    raise StagingError("Project file contents changed during staging.")
                 _write_file(staging_dir / name, data)
+
+        if written_again != written_names:
+            raise StagingError("Project file set changed during staging.")
 
         if not (staging_dir / "main.py").is_file():
             raise StagingError("Upload a main.py file as the project entrypoint.")

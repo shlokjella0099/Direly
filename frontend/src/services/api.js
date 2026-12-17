@@ -150,7 +150,24 @@ async function postJson(path, payload) {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data.detail || data.message || `HTTP ${response.status} for ${path}`);
+    const detail = data.detail;
+    let message = typeof detail === 'string' ? detail : detail?.message || data.message;
+    const persistence = detail && typeof detail === 'object' ? detail.persistence : null;
+    if (persistence) {
+      const parts = [];
+      if (persistence.versionPersisted === false) parts.push('Version snapshot was not saved.');
+      if (Number.isFinite(persistence.runsPersisted)) parts.push(`${persistence.runsPersisted} runs saved.`);
+      if (Number.isFinite(persistence.eventsInserted)) parts.push(`${persistence.eventsInserted} events saved.`);
+      if (persistence.rejectedEvents?.length) parts.push(`${persistence.rejectedEvents.length} events were rejected.`);
+      if (persistence.errors?.length) {
+        parts.push(persistence.errors.map((item) => `${item.stage || 'Persistence'}: ${item.reason || 'failed'}`).join('; '));
+      }
+      if (parts.length) message = [message, ...parts].filter(Boolean).join(' ');
+    }
+    const error = new Error(message || `HTTP ${response.status} for ${path}`);
+    error.detail = detail;
+    error.persistence = persistence;
+    throw error;
   }
   return data;
 }
