@@ -24,6 +24,8 @@ from backend.app.analysis.custom_execution import (
     resolve_custom_version,
     text_diagnostic,
 )
+from backend.app.analysis.flaky import flaky_report
+from backend.app.analysis.investigation import investigation_summary
 from backend.app.analysis.stats import (
     failure_counts_by_fingerprint,
     success_rate_by_version,
@@ -930,6 +932,57 @@ def findings(
         raise
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Findings service unavailable. Check the database connection and API logs.") from exc
+    finally:
+        if client is not None:
+            client.close()
+
+
+@app.get("/api/projects/{project_id}/versions/{version_id}/flaky")
+def project_flaky_report(project_id: str, version_id: str):
+    """Return project-scoped repeated-case outcome classifications for one version."""
+    client = None
+    try:
+        client = get_client()
+        db = get_db(client)
+        if _find_version(db, project_id, version_id) is None:
+            raise HTTPException(status_code=404, detail="Version was not found in this project.")
+        return {"success": True, "source": "mongodb", **flaky_report(db, project_id, version_id)}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Flaky-test analysis is unavailable.") from exc
+    finally:
+        if client is not None:
+            client.close()
+
+
+@app.get("/api/projects/{project_id}/investigation")
+def project_investigation(
+    project_id: str,
+    baseline_version_id: str = Query(...),
+    candidate_version_id: str = Query(...),
+    fix_version_id: Optional[str] = Query(None),
+):
+    """Return a read-only, project-scoped summary of persisted regression evidence."""
+    client = None
+    try:
+        client = get_client()
+        db = get_db(client)
+        try:
+            summary = investigation_summary(
+                db,
+                project_id,
+                baseline_version_id,
+                candidate_version_id,
+                fix_version_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"success": True, "source": "mongodb", **_json_safe(summary)}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Investigation evidence is unavailable.") from exc
     finally:
         if client is not None:
             client.close()

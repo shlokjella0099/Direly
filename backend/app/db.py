@@ -58,6 +58,11 @@ SCHEMA_RUNS: Dict[str, Any] = {
             "versionId": {"bsonType": "string", "description": "Version ID"},
             "caseId": {"bsonType": "string", "description": "Test case ID"},
             "suiteVersion": {"bsonType": "string", "description": "Suite version string"},
+            "suiteFingerprint": {
+                "bsonType": "string",
+                "pattern": "^[a-f0-9]{64}$",
+                "description": "SHA-256 fingerprint of the executed suite definitions and configuration",
+            },
             "attempt": {"bsonType": ["int", "long"], "minimum": 1, "description": "Attempt counter"},
             "status": {"enum": ["pass", "fail"], "description": "Outcome status"},
             "failedChecks": {

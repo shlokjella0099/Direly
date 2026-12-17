@@ -28,7 +28,7 @@ from typing import Any, Dict, List, Optional
 from runner.agent import AgentTrace, OrderBot
 from runner.manifests import build_manifest_components
 from runner.cases import ATTEMPTS_PER_CASE, Case
-from runner.faults import timeout_for
+from runner.faults import TIMEOUT_TOOL, timeout_for
 
 # Imported for the eventId formula only. This is a pure function with no
 # database access, so the runner stays free of MongoDB while producing ids the
@@ -69,6 +69,7 @@ def run_case_attempt(
     attempt: int,
     project_id: str,
     started_at: datetime,
+    suite_fingerprint: str,
     components: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Execute one case at one attempt and return its run and event documents.
@@ -79,6 +80,7 @@ def run_case_attempt(
         attempt (int): 1-based attempt number.
         project_id (str): Project identifier for the stored documents.
         started_at (datetime): Run start time.
+        suite_fingerprint (str): SHA-256 identity for the complete executed suite.
         components (Optional[Dict[str, Any]]): Manifest components; rebuilt
             from the version when omitted.
 
@@ -94,7 +96,7 @@ def run_case_attempt(
         case_id=case.case_id,
         attempt=attempt,
         started_at=started_at,
-        timeout_tool="get_order" if injected else None,
+        timeout_tool=TIMEOUT_TOOL if injected else None,
         timeout_message=injected,
     )
 
@@ -106,6 +108,7 @@ def run_case_attempt(
         "versionId": version_id,
         "caseId": case.case_id,
         "suiteVersion": SUITE_VERSION,
+        "suiteFingerprint": suite_fingerprint,
         "attempt": attempt,
         "status": trace.status,
         "failedChecks": list(trace.failed_checks),

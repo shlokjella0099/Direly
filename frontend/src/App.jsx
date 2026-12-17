@@ -10,6 +10,8 @@ import EventProgression from './components/EventProgression';
 import FixVerification from './components/FixVerification';
 import BackendStatusTab from './components/BackendStatusTab';
 import TraceModal from './components/TraceModal';
+import FlakyTestsPanel from './components/FlakyTestsPanel';
+import InvestigationSummary from './components/InvestigationSummary';
 import { ArrowRight, ArrowLeft } from 'lucide-react';
 
 import {
@@ -1189,6 +1191,18 @@ export default function App() {
 
           {activeSection === 'diagnosis' && (
             <div className="space-y-6 animate-fadeIn">
+              {isLiveApi && (
+                <FlakyTestsPanel
+                  projectId={selectedProjectId}
+                  versionIds={historyRuns.map((run) => run.versionId).filter(Boolean)}
+                />
+              )}
+              {isLiveApi && (
+                <InvestigationSummary
+                  projectId={selectedProjectId}
+                  versionIds={historyRuns.map((run) => run.versionId).filter(Boolean)}
+                />
+              )}
               <CulpritAttribution
                 attribution={data.culpritAttribution}
                 onInspectTrace={() => setIsTraceModalOpen(true)}

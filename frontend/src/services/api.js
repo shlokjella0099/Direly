@@ -311,6 +311,33 @@ export async function fetchHistory(
   }
 }
 
+export async function fetchFlakyReport(projectId, versionId) {
+  try {
+    const data = await getJson(
+      `/api/projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(versionId)}/flaky`,
+    );
+    return { data, isLive: true, source: data.source || 'api', error: null };
+  } catch (err) {
+    return { data: null, isLive: false, source: 'unavailable', error: err.message };
+  }
+}
+
+export async function fetchInvestigation(projectId, baselineVersionId, candidateVersionId, fixVersionId) {
+  try {
+    const params = new URLSearchParams({
+      baseline_version_id: baselineVersionId,
+      candidate_version_id: candidateVersionId,
+    });
+    if (fixVersionId) params.set('fix_version_id', fixVersionId);
+    const data = await getJson(
+      `/api/projects/${encodeURIComponent(projectId)}/investigation?${params}`,
+    );
+    return { data, isLive: true, source: data.source || 'api', error: null };
+  } catch (err) {
+    return { data: null, isLive: false, source: 'unavailable', error: err.message };
+  }
+}
+
 export async function evaluateAndSave(
   payload = {
     projectId: DEFAULT_PROJECT_ID,
