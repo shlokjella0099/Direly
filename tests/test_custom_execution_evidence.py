@@ -420,11 +420,16 @@ def test_custom_execute_persists_runs_events_and_increments_attempts(tmp_path, m
     assert [run["attempt"] for run in runs] == [1, 1, 1, 2]
     assert all(run["status"] in {"pass", "fail"} and run["evaluationId"] for run in runs)
     assert {"_id", "runId", "startedAt", "recordedAt", "latencyMs", "failedChecks"} <= runs[0].keys()
-    assert [event["type"] for event in event_batches[0]] == [
+    first_three_batches = event_batches[:3]
+    assert len(first_three_batches) == 3
+    first_request_events = [event for batch in first_three_batches for event in batch]
+    assert [event["type"] for event in first_request_events] == [
         "user_input", "output", "user_input", "output", "error", "user_input", "output", "error",
     ]
-    assert [event["seq"] for event in event_batches[0]] == [1, 2, 1, 2, 3, 1, 2, 3]
-    assert all(event["eventId"] for event in event_batches[0])
+    assert [[event["seq"] for event in batch] for batch in first_three_batches] == [
+        [1, 2], [1, 2, 3], [1, 2, 3],
+    ]
+    assert all(event["eventId"] for batch in first_three_batches for event in batch)
     error_event = next(event for event in db["events"].docs if event["type"] == "error")
     assert error_event["payload"]["pattern"] == "output_mismatch"
     assert len(error_event["payload"]["fingerprint"]) == 16
