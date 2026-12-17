@@ -22,8 +22,9 @@ from typing import Any, Dict, List, Optional, Sequence
 from runner.agent import OrderBot
 from runner.cases import ATTEMPTS_PER_CASE, CASES, Case
 from runner.faults import timeout_for
-from runner.harness import ExecutionResult, run_case_attempt
+from runner.harness import SUITE_VERSION, ExecutionResult, run_case_attempt
 from runner.manifests import build_manifest_components
+from runner.suite_identity import suite_fingerprint
 
 from backend.app.analysis.event_store import compute_event_id
 
@@ -99,6 +100,7 @@ def _record_runner_error(
     attempt: int,
     started_at: datetime,
     exc: BaseException,
+    suite_fingerprint_value: str,
 ) -> Dict[str, Any]:
     """Build a failed run and an error event for a harness-level failure."""
     run_id = f"run_{project_id}_{version_id}_{case.case_id}_att{attempt}"
@@ -109,7 +111,8 @@ def _record_runner_error(
         "projectId": project_id,
         "versionId": version_id,
         "caseId": case.case_id,
-        "suiteVersion": "1.0.0",
+        "suiteVersion": SUITE_VERSION,
+        "suiteFingerprint": suite_fingerprint_value,
         "attempt": attempt,
         "status": "fail",
         "failedChecks": ["runner_error"],
@@ -175,6 +178,7 @@ def evaluate_version(
         )
 
     suite = list(cases) if cases is not None else list(CASES)
+    suite_fingerprint_value = suite_fingerprint(suite, attempts)
     components = build_manifest_components(version_id)
     result = ExecutionResult(version_id=version_id)
 
@@ -193,11 +197,13 @@ def evaluate_version(
                     attempt=attempt,
                     project_id=project_id,
                     started_at=started_at,
+                    suite_fingerprint=suite_fingerprint_value,
                     components=components,
                 )
             except Exception as exc:  # noqa: BLE001
                 executed = _record_runner_error(
-                    case, version_id, project_id, attempt, started_at, exc
+                    case, version_id, project_id, attempt, started_at, exc,
+                    suite_fingerprint_value,
                 )
                 result.runner_errors.append(executed["error"])
 

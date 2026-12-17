@@ -18,6 +18,7 @@ PATTERN_TO_COMPONENT = {
     "retrieval_empty": "retrieval",
     "wrong_tool": "prompt",
     "timeout": "model and code",
+    "output_mismatch": "code",
     "other": None,
 }
 
@@ -50,7 +51,7 @@ def normalize_error_message(msg: str) -> str:
     # 2. Replace quoted literal values with <VAL>, preserving identifier argument names
     # Match quoted strings '...' or "..."
     def replace_quoted(match: re.Match) -> str:
-        content = match.group(2)
+        content = match.group(2) if match.group(2) is not None else match.group(3)
         # Check if the quoted string is an identifier name (like orderId, order_id)
         if re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", content):
             # Check preceding context in the original text up to match start
@@ -122,6 +123,11 @@ def classify_error(event: Dict[str, Any]) -> Dict[str, Optional[str]]:
         or "wrong tool was used" in message
     ):
         return {"pattern": "wrong_tool", "tool": tool}
+
+    # Custom executions can report a bounded output mismatch signature. It is
+    # evidence correlated with a changed code snapshot, not proof of causality.
+    if error_type == "output_mismatch":
+        return {"pattern": "output_mismatch", "tool": tool}
 
     # 6. other
     return {"pattern": "other", "tool": tool}

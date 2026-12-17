@@ -42,12 +42,30 @@ def flaky_report(db: Database, project_id: str, version_id: str) -> Dict[str, An
     """
     outcomes = case_outcomes(db, project_id, version_id)
     repeated = {case: o for case, o in outcomes.items() if o["attempts"] >= 2}
+    cases = []
+    for case_id, outcome in sorted(outcomes.items()):
+        if outcome["attempts"] < 2:
+            classification = "undetermined"
+        elif outcome["passes"] and outcome["failures"]:
+            classification = "flaky"
+        elif outcome["passes"]:
+            classification = "consistently_passing"
+        else:
+            classification = "consistently_failing"
+        cases.append({
+            "caseId": case_id,
+            **outcome,
+            "passRate": round(outcome["passes"] / outcome["attempts"], 4),
+            "classification": classification,
+        })
+
     if not repeated:
         return {
             "status": "not_enough_repeats",
             "projectId": project_id,
             "versionId": version_id,
             "casesObserved": len(outcomes),
+            "cases": cases,
             "reason": "No case has two or more attempts, so flakiness cannot be measured.",
         }
 
@@ -62,5 +80,6 @@ def flaky_report(db: Database, project_id: str, version_id: str) -> Dict[str, An
         "versionId": version_id,
         "repeatedCases": len(repeated),
         "flakyCases": flaky,
+        "cases": cases,
         "flakinessRate": round(len(flaky) / len(repeated), 4),
     }

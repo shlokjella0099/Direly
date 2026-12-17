@@ -176,3 +176,12 @@ def test_order_id_and_orderId_preserved_in_text_with_differing_numbers():
     # 3. order_id and orderId produce different fingerprints
     assert fp_id_1 != fp_camel_1
 
+
+def test_normalize_double_quoted_argument_and_literal_values():
+    """Preserve a quoted argument name while normalizing quoted literal values."""
+    normalized = normalize_error_message(
+        'missing required argument: "orderId" for value "customer-123"'
+    )
+
+    assert normalized == "missing required argument: orderid for value <VAL>"
+

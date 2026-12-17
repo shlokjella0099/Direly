@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 from pymongo import ASCENDING, MongoClient
 from pymongo.collection import Collection
 from pymongo.database import Database
+from pymongo.errors import DuplicateKeyError
 
 # Load environment variables from .env if present
 load_dotenv()
@@ -57,6 +58,11 @@ SCHEMA_RUNS: Dict[str, Any] = {
             "versionId": {"bsonType": "string", "description": "Version ID"},
             "caseId": {"bsonType": "string", "description": "Test case ID"},
             "suiteVersion": {"bsonType": "string", "description": "Suite version string"},
+            "suiteFingerprint": {
+                "bsonType": "string",
+                "pattern": "^[a-f0-9]{64}$",
+                "description": "SHA-256 fingerprint of the executed suite definitions and configuration",
+            },
             "attempt": {"bsonType": ["int", "long"], "minimum": 1, "description": "Attempt counter"},
             "status": {"enum": ["pass", "fail"], "description": "Outcome status"},
             "failedChecks": {
@@ -183,6 +189,60 @@ def get_collections(db: Database) -> Dict[str, Collection]:
     }
 
 
+def ensure_unique_run_attempt_index(db: Database) -> str:
+    """Preflight legacy run attempts, then create their unique compound index.
+
+    Args:
+        db: Target MongoDB database.
+
+    Returns:
+        Name of the created or already existing unique index.
+
+    Raises:
+        RuntimeError: If existing run documents duplicate the proposed key.
+    """
+    duplicate_pipeline = [
+        {
+            "$group": {
+                "_id": {
+                    "projectId": "$projectId",
+                    "versionId": "$versionId",
+                    "caseId": "$caseId",
+                    "attempt": "$attempt",
+                },
+                "count": {"$sum": 1},
+            }
+        },
+        {"$match": {"count": {"$gt": 1}}},
+        {"$limit": 5},
+    ]
+    duplicates = list(db["runs"].aggregate(duplicate_pipeline))
+    if duplicates:
+        keys = [row.get("_id") for row in duplicates]
+        raise RuntimeError(
+            "Cannot create unique run attempt index: existing runs contain duplicate "
+            f"(projectId, versionId, caseId, attempt) keys. Sample duplicates: {keys!r}. "
+            "Resolve these records with an explicit, reviewed migration before retrying setup."
+        )
+
+    try:
+        return db["runs"].create_index(
+            [
+                ("projectId", ASCENDING),
+                ("versionId", ASCENDING),
+                ("caseId", ASCENDING),
+                ("attempt", ASCENDING),
+            ],
+            unique=True,
+            name="idx_runs_unique_project_version_case_attempt",
+        )
+    except DuplicateKeyError as exc:
+        raise RuntimeError(
+            "Run documents changed after the duplicate preflight; unique attempt index was not created. "
+            "Pause legacy run writers, inspect duplicate keys, and retry setup."
+        ) from exc
+
+
 def setup_db(db: Database) -> Dict[str, Any]:
     """Apply strict $jsonSchema validators and idempotent indexes across all core collections.
 
@@ -251,7 +311,8 @@ def setup_db(db: Database) -> Dict[str, Any]:
         [("versionId", ASCENDING), ("caseId", ASCENDING), ("attempt", ASCENDING)],
         name="idx_runs_ver_case_attempt",
     )
-    indexes_created["runs"] = [idx_runs_pvs, idx_runs_vca]
+    idx_runs_unique_attempt = ensure_unique_run_attempt_index(db)
+    indexes_created["runs"] = [idx_runs_pvs, idx_runs_vca, idx_runs_unique_attempt]
 
     # events: UNIQUE (eventId); (runId, seq); (projectId, versionId, type); (versionId, payload.fingerprint)
     idx_events_id = db["events"].create_index(
